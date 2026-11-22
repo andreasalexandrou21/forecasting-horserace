@@ -10,6 +10,9 @@ controls and the naive benchmark work; the OLS, ARIMA and GARCH models are not b
 
 Python 3.11 or 3.12.
 
+On Windows, after installing the requirements, double-click `start.bat`: it starts the server and opens
+the dashboard in its own window. Close the minimised "Horserace server" window to stop it.
+
 ```
 pip install -r requirements.txt
 python app.py          # dashboard at http://127.0.0.1:8050
@@ -26,6 +29,7 @@ python fetch_data.py   # re-download the data from FRED (optional, the CSV is co
 | `app.py` | Dash dashboard. Controls: evaluation window length, horizon (h = 1 or 3). |
 | `reproduce.py` | Standalone script that prints the scoreboard for the default settings. |
 | `fetch_data.py` | Downloads the series from FRED (no API key) into `data/`. |
+| `start.bat` | Windows launcher: starts the server and opens the app window. |
 | `assets/style.css` | Dashboard styling (Dash loads it automatically). |
 
 ## Data
