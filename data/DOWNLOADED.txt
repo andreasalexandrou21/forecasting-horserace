@@ -1,0 +1,2 @@
+https://fred.stlouisfed.org/graph/fredgraph.csv?id=IRLTLT01GRM156N
+downloaded 2026-11-22

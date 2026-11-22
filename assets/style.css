@@ -1,0 +1,64 @@
+/* Dash loads everything in assets/ automatically. */
+:root {
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --ink: #1f2328;
+  --muted: #636c76;
+  --line: #e3e6ea;
+  --accent: #0072b2;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+header {
+  padding: 20px 28px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+header h1 { margin: 0; font-size: 22px; }
+header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+
+.body { display: grid; grid-template-columns: 300px 1fr; gap: 20px; padding: 20px 28px; }
+@media (max-width: 900px) { .body { grid-template-columns: 1fr; padding: 16px; } }
+
+.sidebar {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 16px 18px;
+  align-self: start;
+  position: sticky;
+  top: 16px;
+}
+.sidebar h3 { margin: 0 0 12px; font-size: 15px; }
+.sidebar label { display: block; font-weight: 600; font-size: 13px; margin: 18px 0 8px; }
+.radio label { display: inline-block; font-weight: 400; margin: 0 16px 0 0; }
+.hint { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+
+main { min-width: 0; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+.kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi-value { font-size: 22px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.kpi-note { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+.error:not(:empty) {
+  background: #fff4e5;
+  border: 1px solid #f0b46c;
+  color: #7a4a00;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+
+.board { border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; background: var(--card); }
+.board th, .board td { padding: 6px 14px; border-bottom: 1px solid var(--line); text-align: right; }
+.board th:first-child, .board td:first-child { text-align: left; }
+.board tr.best td { font-weight: 700; }
+
+.placeholder { background: var(--card); border: 1px dashed var(--line); border-radius: 8px; padding: 16px 20px; margin-top: 16px; max-width: 760px; }
+.placeholder p { color: var(--muted); line-height: 1.5; }
