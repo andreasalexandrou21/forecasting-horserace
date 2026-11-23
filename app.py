@@ -306,7 +306,12 @@ app.layout = html.Div(
                             "UCD Michael Smurfit Graduate Business School, FIN41660 Financial Econometrics",
                             className="wordmark",
                         ),
-                        html.H1("The Forecasting Horserace"),
+                        html.H1(
+                            [
+                                "The Forecasting Horserace",
+                                html.Span("by The Trojan Horse Race", className="team"),
+                            ]
+                        ),
                         html.P(
                             "Greek 10-year government bond yield, % p.a., monthly. Source: OECD via FRED (IRLTLT01GRM156N)."
                         ),

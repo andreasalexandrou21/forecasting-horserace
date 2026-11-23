@@ -1,6 +1,6 @@
 # The Forecasting Horserace
 
-FIN41660 Financial Econometrics group project (UCD Smurfit, 2026/27). OLS, ARIMA and GARCH
+FIN41660 Financial Econometrics group project (UCD Smurfit, 2026/27) by **The Trojan Horse Race**. OLS, ARIMA and GARCH
 race to forecast the monthly Greek 10-year government bond yield, against a naive benchmark.
 
 **Status:** initial dashboard for the Wednesday meeting. Data loading, the interactive
