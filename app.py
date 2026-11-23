@@ -16,8 +16,8 @@ Y, FILLED = load_data()
 N = len(Y)
 
 # One colour per model everywhere (Okabe-Ito, colourblind-safe). Add OLS/ARIMA/GARCH here.
+# "Actual" is drawn in the theme's ink colour so it stays visible in dark mode.
 COLORS = {
-    "Actual": "#1f2328",
     "Naive": "#888888",
     "OLS": "#0072B2",
     "ARIMA": "#D55E00",
@@ -26,58 +26,90 @@ COLORS = {
 # Line style as well as colour, so models stay apart without colour vision.
 DASH = {"Actual": "solid", "Naive": "dot", "OLS": "dash", "ARIMA": "dashdot"}
 
-INK, MUTED, GRID, AXIS = "#1f2328", "#636c76", "#e3e6ea", "#9aa1a9"
-# Editorial chart style: horizontal grid only, muted ticks, transparent so the card shows through.
-pio.templates["horserace"] = go.layout.Template(
-    layout=dict(
-        font=dict(family="Arial, Helvetica, sans-serif", size=13, color=INK),
-        title=dict(
-            font=dict(size=16), x=0, xanchor="left", xref="paper", pad=dict(b=8)
-        ),
-        colorway=[COLORS[m] for m in ("OLS", "ARIMA", "GARCH")],
-        paper_bgcolor="rgba(0,0,0,0)",
-        plot_bgcolor="rgba(0,0,0,0)",
-        margin=dict(l=56, r=16, t=48, b=40),
-        hovermode="x unified",
-        hoverlabel=dict(
-            bgcolor="white",
-            bordercolor=GRID,
-            font=dict(size=12, color=INK),
-            namelength=-1,
-        ),
-        legend=dict(
-            orientation="h", x=1, xanchor="right", y=1.02, yanchor="bottom", font_size=12
-        ),
-        xaxis=dict(
-            showgrid=False,
-            showline=True,
-            linecolor=AXIS,
-            ticks="outside",
-            tickcolor=AXIS,
-            ticklen=4,
-            tickfont_color=MUTED,
-            zeroline=False,
-            automargin=True,
-            showspikes=True,
-            spikemode="across",
-            spikesnap="cursor",
-            spikethickness=1,
-            spikedash="solid",
-            spikecolor=AXIS,
-            unifiedhovertitle_text="<b>%{x|%b %Y}</b>",
-        ),
-        yaxis=dict(
-            gridcolor=GRID,
-            zeroline=False,
-            tickfont_color=MUTED,
-            ticksuffix="%",
-            title=dict(font=dict(color=MUTED, size=12), standoff=8),
-            automargin=True,
-        ),
-        annotationdefaults=dict(font=dict(size=11, color=MUTED), showarrow=False),
+# Chart colours per theme; the matching page colours are in assets/style.css.
+THEMES = {
+    "light": dict(
+        ink="#1f2328",
+        muted="#636c76",
+        grid="#e3e6ea",
+        axis="#9aa1a9",
+        panel="#f6f7f9",
+        active="#dbe4ee",
+        hover="#ffffff",
+    ),
+    "dark": dict(
+        ink="#e6e8eb",
+        muted="#9aa4b0",
+        grid="#2c3540",
+        axis="#5b6672",
+        panel="#222a33",
+        active="#33414f",
+        hover="#1a2027",
+    ),
+}
+
+
+def make_template(t):
+    # Editorial chart style: horizontal grid only, muted ticks, transparent so the card shows through.
+    return go.layout.Template(
+        layout=dict(
+            font=dict(family="Arial, Helvetica, sans-serif", size=13, color=t["ink"]),
+            title=dict(
+                font=dict(size=16), x=0, xanchor="left", xref="paper", pad=dict(b=8)
+            ),
+            colorway=[COLORS[m] for m in ("OLS", "ARIMA", "GARCH")],
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            margin=dict(l=56, r=16, t=48, b=40),
+            hovermode="x unified",
+            hoverlabel=dict(
+                bgcolor=t["hover"],
+                bordercolor=t["grid"],
+                font=dict(size=12, color=t["ink"]),
+                namelength=-1,
+            ),
+            legend=dict(
+                orientation="h",
+                x=1,
+                xanchor="right",
+                y=1.02,
+                yanchor="bottom",
+                font_size=12,
+            ),
+            xaxis=dict(
+                showgrid=False,
+                showline=True,
+                linecolor=t["axis"],
+                ticks="outside",
+                tickcolor=t["axis"],
+                ticklen=4,
+                tickfont_color=t["muted"],
+                zeroline=False,
+                automargin=True,
+                showspikes=True,
+                spikemode="across",
+                spikesnap="cursor",
+                spikethickness=1,
+                spikedash="solid",
+                spikecolor=t["axis"],
+                unifiedhovertitle_text="<b>%{x|%b %Y}</b>",
+            ),
+            yaxis=dict(
+                gridcolor=t["grid"],
+                zeroline=False,
+                tickfont_color=t["muted"],
+                title=dict(font=dict(color=t["muted"], size=12), standoff=8),
+                automargin=True,
+            ),
+            annotationdefaults=dict(
+                font=dict(size=11, color=t["muted"]), showarrow=False
+            ),
+        )
     )
-)
-pio.templates.default = "horserace"
+
+
+for _name, _t in THEMES.items():
+    pio.templates[f"horserace_{_name}"] = make_template(_t)
 
 EVENTS = {
     "2008-09-01": "GFC",
@@ -100,9 +132,11 @@ def kpi(label, value, note="", extra=None):
     )
 
 
-def sparkline(s):
+def sparkline(s, th):
     fig = go.Figure(
-        go.Scatter(x=s.index, y=s, mode="lines", line=dict(width=1.5, color=INK))
+        go.Scatter(
+            x=s.index, y=s, mode="lines", line=dict(width=1.5, color=THEMES[th]["ink"])
+        )
     )
     fig.update_layout(
         template="none",
@@ -116,20 +150,29 @@ def sparkline(s):
     return dcc.Graph(figure=fig, config={"staticPlot": True}, className="spark")
 
 
-def base_layout(fig, title):
+def base_layout(fig, title, th):
     # uirevision keeps the user's zoom when the controls re-run the callback
-    return fig.update_layout(
-        title=title, yaxis_title="Yield (% p.a.)", uirevision="keep"
+    return fig.update_layout(template=f"horserace_{th}", title=title, uirevision="keep")
+
+
+def empty_figure(title, message, th):
+    fig = go.Figure()
+    fig.add_annotation(
+        x=0.5, y=0.5, xref="paper", yref="paper", text=message, font_size=13
+    )
+    return base_layout(fig, title, th).update_layout(
+        height=300, xaxis_visible=False, yaxis_visible=False
     )
 
 
-def data_figure(split, show_events):
+def data_figure(split, show_events, th):
+    t = THEMES[th]
     fig = go.Figure(
         go.Scatter(
             x=Y.index,
             y=Y,
             name="Greek 10Y yield",
-            line=dict(color=COLORS["Actual"], width=2),
+            line=dict(color=t["ink"], width=2),
             hovertemplate="%{y:.2f}%",
         )
     )
@@ -137,13 +180,13 @@ def data_figure(split, show_events):
         x0=Y.index[0],
         x1=split,
         # neutral grey: blue would read as the OLS line
-        fillcolor=MUTED,
+        fillcolor=t["muted"],
         opacity=0.07,
         line_width=0,
         annotation_text="Estimation window",
         annotation_position="top left",
     )
-    fig.add_vline(x=split, line_dash="dash", line_color="#555")
+    fig.add_vline(x=split, line_dash="dash", line_color=t["axis"])
     fig.add_annotation(
         x=split,
         y=1,
@@ -168,7 +211,7 @@ def data_figure(split, show_events):
     if show_events:
         for d, label in EVENTS.items():
             # add_vline(annotation_text=...) breaks on date axes, so line and label are separate calls
-            fig.add_vline(x=d, line_dash="dot", line_color="#bbb", line_width=1)
+            fig.add_vline(x=d, line_dash="dot", line_color=t["axis"], line_width=1)
             # labels sit above the plot so they never cover the 2012 spike
             fig.add_annotation(
                 x=d,
@@ -177,22 +220,22 @@ def data_figure(split, show_events):
                 text=label,
                 showarrow=False,
                 yanchor="bottom",
-                font=dict(size=10, color=MUTED),
+                font=dict(size=10, color=t["muted"]),
             )
     fig.update_xaxes(
         rangeslider=dict(
             visible=True,
             thickness=0.06,
-            bgcolor="#f6f7f9",
-            bordercolor=GRID,
+            bgcolor=t["panel"],
+            bordercolor=t["grid"],
             borderwidth=1,
         ),
         rangeselector=dict(
-            bgcolor="#f6f7f9",
-            activecolor="#dbe4ee",
-            bordercolor=GRID,
+            bgcolor=t["panel"],
+            activecolor=t["active"],
+            bordercolor=t["grid"],
             borderwidth=1,
-            font=dict(size=11, color=INK),
+            font=dict(size=11, color=t["ink"]),
             buttons=[
                 dict(count=5, label="5Y", step="year", stepmode="backward"),
                 dict(count=10, label="10Y", step="year", stepmode="backward"),
@@ -201,10 +244,15 @@ def data_figure(split, show_events):
         ),
     )
     # page header already names the series; the hint under the chart explains the marker
-    return base_layout(fig, None).update_layout(showlegend=False, margin_t=40)
+    return base_layout(fig, None, th).update_layout(
+        showlegend=False,
+        margin_t=40,
+        yaxis_title="Yield (% p.a.)",
+        yaxis_ticksuffix="%",
+    )
 
 
-def race_figure(fc, h):
+def race_figure(fc, h, th):
     fig = go.Figure()
     for col in fc.columns:
         fig.add_trace(
@@ -213,14 +261,79 @@ def race_figure(fc, h):
                 y=fc[col],
                 name=col,
                 line=dict(
-                    color=COLORS.get(col),
+                    color=THEMES[th]["ink"] if col == "Actual" else COLORS.get(col),
                     dash=DASH.get(col, "dash"),
                     width=2 if col == "Actual" else 1.5,
                 ),
                 hovertemplate="%{y:.2f}%",
             )
         )
-    return base_layout(fig, f"{h}-step-ahead forecasts vs actual, evaluation window")
+    return base_layout(
+        fig, f"{h}-step-ahead forecasts vs actual, evaluation window", th
+    ).update_layout(yaxis_title="Yield (% p.a.)", yaxis_ticksuffix="%")
+
+
+def ratio_figure(board, th):
+    title = "Who wins: RMSE relative to naive"
+    if len(board) < 2:
+        return empty_figure(
+            title, "Appears once OLS or ARIMA is added to horserace.py", th
+        )
+    # Ascending order puts the best model at the top of a horizontal bar chart.
+    b = board["RMSE ratio"].sort_values(ascending=False)
+    fig = go.Figure(
+        go.Bar(
+            x=b,
+            y=b.index,
+            orientation="h",
+            marker=dict(
+                color=[COLORS.get(m) for m in b.index],
+                cornerradius=3,
+                pattern_shape=["/" if m == "Naive" else "" for m in b.index],
+            ),
+            texttemplate="%{x:.3f}",
+            textposition="outside",
+            cliponaxis=False,
+            hovertemplate="%{y}: %{x:.3f}<extra></extra>",
+        )
+    )
+    fig.add_vline(x=1, line_dash="dash", line_color=THEMES[th]["axis"])
+    return base_layout(fig, title, th).update_layout(
+        height=300,
+        hovermode="closest",
+        xaxis_title="RMSE ratio (below 1 beats naive)",
+        xaxis_showspikes=False,
+    )
+
+
+def lossdiff_figure(fc, th):
+    title = "Cumulative gain over naive (rising = winning)"
+    models = [c for c in fc.columns if c not in ("Actual", "Naive")]
+    if not models:
+        return empty_figure(
+            title, "Appears once OLS or ARIMA is added to horserace.py", th
+        )
+    e_naive = fc["Actual"] - fc["Naive"]
+    fig = go.Figure()
+    for m in models:
+        # Rises while the model beats naive, falls while it loses (the DM-test loss differential, summed).
+        d = (e_naive**2 - (fc["Actual"] - fc[m]) ** 2).cumsum()
+        fig.add_trace(
+            go.Scatter(
+                x=d.index,
+                y=d,
+                name=m,
+                line=dict(color=COLORS.get(m), dash=DASH.get(m, "dash"), width=2),
+                hovertemplate="%{y:+.3f}",
+            )
+        )
+    fig.add_hline(y=0, line_color=THEMES[th]["axis"])
+    return base_layout(fig, title, th).update_layout(
+        height=300,
+        yaxis_title="pp²",
+        # legend inside the plot so it cannot collide with the title
+        legend=dict(x=0.01, xanchor="left", y=0.99, yanchor="top", orientation="v"),
+    )
 
 
 def scoreboard(board):
@@ -290,6 +403,60 @@ controls = html.Div(
 )
 
 app = Dash(__name__, title="Forecasting Horserace")
+
+tabs = dcc.Tabs(
+    [
+        dcc.Tab(
+            label="Data",
+            children=[
+                dcc.Graph(id="data-fig", config={"displaylogo": False}),
+                html.P(
+                    "July 2015 is missing in the source (Greek bank holiday and capital controls); "
+                    "filled by linear interpolation for now, marked on the chart.",
+                    className="hint",
+                ),
+            ],
+        ),
+        dcc.Tab(
+            label="Mean race: OLS vs ARIMA vs naive",
+            children=[
+                dcc.Graph(id="race-fig", config={"displaylogo": False}),
+                html.Div(
+                    [
+                        dcc.Graph(id="ratio-fig", config={"displaylogo": False}),
+                        dcc.Graph(id="loss-fig", config={"displaylogo": False}),
+                    ],
+                    className="duo",
+                ),
+                html.H4("Scoreboard"),
+                html.Div(id="board"),
+                html.P(
+                    "Ratio = model loss / naive loss. Below 1 beats the naive random walk. "
+                    "Best RMSE marked. OLS and ARIMA columns appear once added to horserace.py; "
+                    "Diebold-Mariano p-values come next.",
+                    className="hint",
+                ),
+            ],
+        ),
+        dcc.Tab(
+            label="Volatility race: GARCH vs naive",
+            children=[
+                html.Div(
+                    [
+                        html.H4("Not built yet"),
+                        html.P(
+                            "GARCH forecasts the conditional variance, so it races separately: "
+                            "variance forecasts vs a realised-variance proxy, scored with RMSE on the variance and QLIKE. "
+                            "To decide on Wednesday: the variance proxy for monthly data and the naive variance benchmark."
+                        ),
+                    ],
+                    className="placeholder",
+                ),
+            ],
+        ),
+    ]
+)
+
 app.layout = html.Div(
     [
         html.Header(
@@ -317,6 +484,14 @@ app.layout = html.Div(
                         ),
                     ]
                 ),
+                dcc.Checklist(
+                    id="dark",
+                    options=[{"label": "Dark mode", "value": "on"}],
+                    value=[],
+                    persistence=True,
+                    persistence_type="local",
+                    className="theme-toggle",
+                ),
             ]
         ),
         html.Div(
@@ -325,9 +500,9 @@ app.layout = html.Div(
                 html.Main(
                     [
                         html.Div(id="error", className="error"),
-                        # blur instead of blanking while the callback recomputes
+                        # One overlay for everything the callback redraws; blur instead of blanking.
                         dcc.Loading(
-                            html.Div(id="kpis", className="kpis"),
+                            [html.Div(id="kpis", className="kpis"), tabs],
                             type="dot",
                             delay_show=250,
                             show_initially=False,
@@ -335,55 +510,6 @@ app.layout = html.Div(
                                 "visibility": "visible",
                                 "filter": "blur(2px)",
                             },
-                        ),
-                        dcc.Tabs(
-                            [
-                                dcc.Tab(
-                                    label="Data",
-                                    children=[
-                                        dcc.Graph(
-                                            id="data-fig", config={"displaylogo": False}
-                                        ),
-                                        html.P(
-                                            "July 2015 is missing in the source (Greek bank holiday and capital controls); "
-                                            "filled by linear interpolation for now, marked on the chart.",
-                                            className="hint",
-                                        ),
-                                    ],
-                                ),
-                                dcc.Tab(
-                                    label="Mean race: OLS vs ARIMA vs naive",
-                                    children=[
-                                        dcc.Graph(
-                                            id="race-fig", config={"displaylogo": False}
-                                        ),
-                                        html.H4("Scoreboard"),
-                                        html.Div(id="board"),
-                                        html.P(
-                                            "Ratio = model loss / naive loss. Below 1 beats the naive random walk. "
-                                            "Best RMSE in bold. OLS and ARIMA columns appear once added to horserace.py; "
-                                            "Diebold-Mariano p-values and cumulative loss differentials come next.",
-                                            className="hint",
-                                        ),
-                                    ],
-                                ),
-                                dcc.Tab(
-                                    label="Volatility race: GARCH vs naive",
-                                    children=[
-                                        html.Div(
-                                            [
-                                                html.H4("Not built yet"),
-                                                html.P(
-                                                    "GARCH forecasts the conditional variance, so it races separately: "
-                                                    "variance forecasts vs a realised-variance proxy, scored with RMSE on the variance and QLIKE. "
-                                                    "To decide on Wednesday: the variance proxy for monthly data and the naive variance benchmark."
-                                                ),
-                                            ],
-                                            className="placeholder",
-                                        ),
-                                    ],
-                                ),
-                            ]
                         ),
                     ]
                 ),
@@ -393,19 +519,33 @@ app.layout = html.Div(
     ]
 )
 
+# Page colours switch instantly in the browser; the charts follow via the server callback below.
+app.clientside_callback(
+    """function(v) {
+        document.documentElement.dataset.theme = v && v.length ? "dark" : "light";
+        return window.dash_clientside.no_update;
+    }""",
+    Output("dark", "className"),
+    Input("dark", "value"),
+)
+
 
 @app.callback(
     Output("kpis", "children"),
     Output("data-fig", "figure"),
     Output("race-fig", "figure"),
+    Output("ratio-fig", "figure"),
+    Output("loss-fig", "figure"),
     Output("board", "children"),
     Output("split-text", "children"),
     Output("error", "children"),
     Input("n-eval", "value"),
     Input("h", "value"),
     Input("events", "value"),
+    Input("dark", "value"),
 )
-def update(n_eval, h, events):
+def update(n_eval, h, events, dark):
+    th = "dark" if dark else "light"
     try:
         fc, board = run_mean_race(Y, int(n_eval), int(h))
     except (ValueError, TypeError) as e:
@@ -422,7 +562,7 @@ def update(n_eval, h, events):
             "Latest yield",
             f"{Y.iloc[-1]:.2f}%",
             f"{Y.iloc[-1] - Y.iloc[-2]:+.2f} pp vs {Y.index[-2]:%b}, {Y.index[-1]:%b %Y}",
-            sparkline(Y.iloc[-36:]),
+            sparkline(Y.iloc[-36:], th),
         ),
         kpi("Sample", f"{N} months", f"{Y.index[0]:%b %Y} to {Y.index[-1]:%b %Y}"),
         kpi(
@@ -439,8 +579,10 @@ def update(n_eval, h, events):
     split_text = f"Estimation: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}."
     return (
         kpis,
-        data_figure(split, bool(events)),
-        race_figure(fc, h),
+        data_figure(split, bool(events), th),
+        race_figure(fc, h, th),
+        ratio_figure(board, th),
+        lossdiff_figure(fc, th),
         scoreboard(board),
         split_text,
         err,
