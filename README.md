@@ -21,6 +21,25 @@ python horserace.py    # self-check of the shared module
 python fetch_data.py   # re-download the data from FRED (optional, the CSV is committed)
 ```
 
+### Mac and Linux
+
+`start.bat` is Windows-only. In a terminal, from the repo folder:
+
+```
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python3 app.py
+```
+
+Then open http://127.0.0.1:8050 in a browser. Stop the server with Ctrl+C. Next time, only
+`source .venv/bin/activate` and `python3 app.py` are needed. The other scripts above run the
+same way with `python3`.
+
+On a Mac you can instead double-click `start.command` (after the setup above): it starts the
+server and opens the dashboard in your browser. Close its Terminal window to stop it. If macOS
+blocks it the first time, right-click it, choose Open, then confirm.
+
 ## Files
 
 | File | What it does |
@@ -30,6 +49,7 @@ python fetch_data.py   # re-download the data from FRED (optional, the CSV is co
 | `reproduce.py` | Standalone script that prints the scoreboard for the default settings. |
 | `fetch_data.py` | Downloads the series from FRED (no API key) into `data/`. |
 | `start.bat` | Windows launcher: starts the server and opens the app window. |
+| `start.command` | Mac launcher: starts the server and opens the dashboard in the browser. |
 | `assets/style.css` | Dashboard styling (Dash loads it automatically). |
 
 ## Data

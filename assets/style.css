@@ -1,25 +1,37 @@
 /* Dash loads everything in assets/ automatically. */
+/* UCD brand colours, taken from the :root tokens of ucd.ie's own stylesheet (Nov 2026).
+   Brand colours stay out of the charts, which use the Okabe-Ito model colours in app.py. */
 :root {
   --bg: #f6f7f9;
   --card: #ffffff;
   --ink: #1f2328;
   --muted: #636c76;
   --line: #e3e6ea;
-  --accent: #0072b2;
+  --navy: #004377;
+  --navy-dark: #002542;
+  --gold: #fad239;
 }
+/* Dash 4 colours its slider, radios and checkboxes with this variable. It is declared on
+   :root after our stylesheet loads, so it is set on body to win. */
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* UCD's typeface (Indivisible) is licensed to ucd.ie only; Arial is UCD's own fallback. */
+  font-family: Arial, "Helvetica Neue", Helvetica, sans-serif;
+  --Dash-Fill-Interactive-Strong: var(--navy);
 }
 header {
-  padding: 20px 28px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--card);
+  padding: 16px 28px 14px;
+  background: var(--navy);
+  border-bottom: 4px solid var(--gold);
+  color: #fff;
 }
-header h1 { margin: 0; font-size: 22px; }
-header p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+header .wordmark { margin: 0 0 6px; color: var(--gold); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+header h1 { margin: 0; font-size: 24px; }
+header p { margin: 4px 0 0; color: #d6e2ee; font-size: 14px; }
+h3, h4 { color: var(--navy-dark); }
+.tab--selected { border-top: 3px solid var(--navy) !important; color: var(--navy-dark) !important; font-weight: 700; }
 
 .body { display: grid; grid-template-columns: 300px 1fr; gap: 20px; padding: 20px 28px; }
 @media (max-width: 900px) { .body { grid-template-columns: 1fr; padding: 16px; } }

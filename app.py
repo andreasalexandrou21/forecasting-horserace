@@ -48,6 +48,7 @@ def base_layout(fig, title):
     fig.update_layout(
         title=title,
         template="plotly_white",
+        font_family="Arial, sans-serif",
         hovermode="x unified",
         margin=dict(l=50, r=20, t=50, b=40),
         yaxis_title="Yield (% p.a.)",
@@ -196,6 +197,11 @@ app.layout = html.Div(
     [
         html.Header(
             [
+                # Text wordmark, not the crest: UCD's logo artwork is password protected and its use is controlled by University Relations.
+                html.P(
+                    "UCD Michael Smurfit Graduate Business School, FIN41660 Financial Econometrics",
+                    className="wordmark",
+                ),
                 html.H1("The Forecasting Horserace"),
                 html.P(
                     "Greek 10-year government bond yield, % p.a., monthly. Source: OECD via FRED (IRLTLT01GRM156N)."
