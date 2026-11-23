@@ -467,6 +467,11 @@ app.layout = html.Div(
                     alt="University College Dublin",
                     className="crest",
                 ),
+                html.Img(
+                    src=app.get_asset_url("team-mark.png"),
+                    alt="The Trojan Horse Race",
+                    className="team-mark",
+                ),
                 html.Div(
                     [
                         html.P(

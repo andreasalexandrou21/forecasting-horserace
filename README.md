@@ -51,6 +51,7 @@ blocks it the first time, right-click it, choose Open, then confirm.
 | `start.bat` | Windows launcher: starts the server and opens the app window. |
 | `start.command` | Mac launcher: starts the server and opens the dashboard in the browser. |
 | `assets/style.css` | Dashboard styling (Dash loads it automatically). |
+| `assets/team-mark.png`, `team-lockup.png`, `favicon.ico` | The Trojan Horse Race logo: header mark, full logo with name, browser/taskbar icon. |
 
 ## Data
 

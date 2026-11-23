@@ -61,13 +61,15 @@ header {
   gap: 18px;
 }
 header .crest { height: 64px; }
+/* team mark after the crest, split by a thin rule so the two marks read as separate */
+header .team-mark { height: 60px; padding-left: 18px; border-left: 1px solid rgba(255, 255, 255, 0.25); }
 header .wordmark { margin: 0 0 6px; color: var(--gold); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
 header h1 { margin: 0; font-size: 24px; }
 header .team { margin-left: 12px; font-size: 15px; font-weight: 400; color: #d6e2ee; }
 header p { margin: 4px 0 0; color: #d6e2ee; font-size: 14px; }
 header :focus-visible { outline-color: var(--gold); }
 /* The header is navy in both themes, so the toggle keeps light-on-navy colours. */
-.theme-toggle { margin-left: auto; white-space: nowrap; font-size: 14px; --Dash-Text-Primary: #fff; --Dash-Fill-Interactive-Strong: var(--gold); }
+.theme-toggle { margin-left: auto; white-space: nowrap; font-size: 14px; --Dash-Text-Primary: #fff; --Dash-Text-Strong: #fff; --Dash-Fill-Interactive-Strong: var(--gold); }
 h3, h4 { color: var(--heading); }
 /* Dash injects its tab CSS later, so one extra class of specificity wins without !important. */
 .tab-container .tab { padding: 10px 16px; font-size: 14px; }
