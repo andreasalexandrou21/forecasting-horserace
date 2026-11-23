@@ -1,6 +1,7 @@
 """Forecasting Horserace dashboard (initial version). Run: python app.py"""
 
 import plotly.graph_objects as go
+import plotly.io as pio
 from dash import Dash, Input, Output, dcc, html
 
 from horserace import (
@@ -22,7 +23,61 @@ COLORS = {
     "ARIMA": "#D55E00",
     "GARCH": "#009E73",
 }
-DASH = {"Actual": "solid", "Naive": "dot"}
+# Line style as well as colour, so models stay apart without colour vision.
+DASH = {"Actual": "solid", "Naive": "dot", "OLS": "dash", "ARIMA": "dashdot"}
+
+INK, MUTED, GRID, AXIS = "#1f2328", "#636c76", "#e3e6ea", "#9aa1a9"
+# Editorial chart style: horizontal grid only, muted ticks, transparent so the card shows through.
+pio.templates["horserace"] = go.layout.Template(
+    layout=dict(
+        font=dict(family="Arial, Helvetica, sans-serif", size=13, color=INK),
+        title=dict(
+            font=dict(size=16), x=0, xanchor="left", xref="paper", pad=dict(b=8)
+        ),
+        colorway=[COLORS[m] for m in ("OLS", "ARIMA", "GARCH")],
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        margin=dict(l=56, r=16, t=48, b=40),
+        hovermode="x unified",
+        hoverlabel=dict(
+            bgcolor="white",
+            bordercolor=GRID,
+            font=dict(size=12, color=INK),
+            namelength=-1,
+        ),
+        legend=dict(
+            orientation="h", x=1, xanchor="right", y=1.02, yanchor="bottom", font_size=12
+        ),
+        xaxis=dict(
+            showgrid=False,
+            showline=True,
+            linecolor=AXIS,
+            ticks="outside",
+            tickcolor=AXIS,
+            ticklen=4,
+            tickfont_color=MUTED,
+            zeroline=False,
+            automargin=True,
+            showspikes=True,
+            spikemode="across",
+            spikesnap="cursor",
+            spikethickness=1,
+            spikedash="solid",
+            spikecolor=AXIS,
+            unifiedhovertitle_text="<b>%{x|%b %Y}</b>",
+        ),
+        yaxis=dict(
+            gridcolor=GRID,
+            zeroline=False,
+            tickfont_color=MUTED,
+            ticksuffix="%",
+            title=dict(font=dict(color=MUTED, size=12), standoff=8),
+            automargin=True,
+        ),
+        annotationdefaults=dict(font=dict(size=11, color=MUTED), showarrow=False),
+    )
+)
+pio.templates.default = "horserace"
 
 EVENTS = {
     "2008-09-01": "GFC",
@@ -33,28 +88,39 @@ EVENTS = {
 }
 
 
-def kpi(label, value, note=""):
+def kpi(label, value, note="", extra=None):
     return html.Div(
         [
             html.Div(label, className="kpi-label"),
             html.Div(value, className="kpi-value"),
             html.Div(note, className="kpi-note"),
+            extra,
         ],
         className="kpi",
     )
 
 
-def base_layout(fig, title):
-    fig.update_layout(
-        title=title,
-        template="plotly_white",
-        font_family="Arial, sans-serif",
-        hovermode="x unified",
-        margin=dict(l=50, r=20, t=50, b=40),
-        yaxis_title="Yield (% p.a.)",
-        legend=dict(orientation="h", y=1.02, x=1, xanchor="right", yanchor="bottom"),
+def sparkline(s):
+    fig = go.Figure(
+        go.Scatter(x=s.index, y=s, mode="lines", line=dict(width=1.5, color=INK))
     )
-    return fig
+    fig.update_layout(
+        template="none",
+        height=36,
+        margin=dict(l=0, r=0, t=0, b=0),
+        xaxis_visible=False,
+        yaxis_visible=False,
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+    )
+    return dcc.Graph(figure=fig, config={"staticPlot": True}, className="spark")
+
+
+def base_layout(fig, title):
+    # uirevision keeps the user's zoom when the controls re-run the callback
+    return fig.update_layout(
+        title=title, yaxis_title="Yield (% p.a.)", uirevision="keep"
+    )
 
 
 def data_figure(split, show_events):
@@ -64,12 +130,14 @@ def data_figure(split, show_events):
             y=Y,
             name="Greek 10Y yield",
             line=dict(color=COLORS["Actual"], width=2),
+            hovertemplate="%{y:.2f}%",
         )
     )
     fig.add_vrect(
         x0=Y.index[0],
         x1=split,
-        fillcolor="#0072B2",
+        # neutral grey: blue would read as the OLS line
+        fillcolor=MUTED,
         opacity=0.07,
         line_width=0,
         annotation_text="Estimation window",
@@ -109,16 +177,27 @@ def data_figure(split, show_events):
                 text=label,
                 showarrow=False,
                 yanchor="bottom",
-                font=dict(size=10, color="#777"),
+                font=dict(size=10, color=MUTED),
             )
     fig.update_xaxes(
-        rangeslider_visible=True,
+        rangeslider=dict(
+            visible=True,
+            thickness=0.06,
+            bgcolor="#f6f7f9",
+            bordercolor=GRID,
+            borderwidth=1,
+        ),
         rangeselector=dict(
+            bgcolor="#f6f7f9",
+            activecolor="#dbe4ee",
+            bordercolor=GRID,
+            borderwidth=1,
+            font=dict(size=11, color=INK),
             buttons=[
                 dict(count=5, label="5Y", step="year", stepmode="backward"),
                 dict(count=10, label="10Y", step="year", stepmode="backward"),
                 dict(step="all", label="All"),
-            ]
+            ],
         ),
     )
     # page header already names the series; the hint under the chart explains the marker
@@ -138,6 +217,7 @@ def race_figure(fc, h):
                     dash=DASH.get(col, "dash"),
                     width=2 if col == "Actual" else 1.5,
                 ),
+                hovertemplate="%{y:.2f}%",
             )
         )
     return base_layout(fig, f"{h}-step-ahead forecasts vs actual, evaluation window")
@@ -148,7 +228,17 @@ def scoreboard(board):
     head = html.Tr([html.Th("Model")] + [html.Th(c) for c in board.columns])
     rows = [
         html.Tr(
-            [html.Td(m)] + [html.Td(f"{v:.3f}") for v in r],
+            [html.Td(m)]
+            + [
+                # ratio cells coloured next to the number: below 1 beats naive
+                html.Td(
+                    f"{v:.3f}",
+                    className=("win" if v < 1 else "lose" if v > 1 else "")
+                    if "ratio" in c
+                    else "",
+                )
+                for c, v in r.items()
+            ],
             className="best" if m == best else "",
         )
         for m, r in board.iterrows()
@@ -168,6 +258,9 @@ controls = html.Div(
             value=DEFAULT_EVAL,
             marks={v: str(v) for v in range(MIN_EVAL, N // 2 + 1, 30)},
             tooltip={"placement": "bottom", "always_visible": False},
+            allow_direct_input=False,
+            persistence=True,
+            persistence_type="session",
         ),
         html.P(
             f"At least {MIN_EVAL} forecasts (brief); the rest of the sample is the estimation window.",
@@ -176,16 +269,20 @@ controls = html.Div(
         html.Label("Forecast horizon h (months)", htmlFor="h"),
         dcc.RadioItems(
             id="h",
-            options=[{"label": f" h = {h}", "value": h} for h in HORIZONS],
+            options=[{"label": f"h = {h}", "value": h} for h in HORIZONS],
             value=1,
             inline=True,
             className="radio",
+            persistence=True,
+            persistence_type="session",
         ),
         html.Label("Chart options"),
         dcc.Checklist(
             id="events",
-            options=[{"label": " Show crisis events", "value": "on"}],
+            options=[{"label": "Show crisis events", "value": "on"}],
             value=["on"],
+            persistence=True,
+            persistence_type="session",
         ),
         html.Div(id="split-text", className="hint"),
     ],
@@ -197,14 +294,23 @@ app.layout = html.Div(
     [
         html.Header(
             [
-                # Text wordmark, not the crest: UCD's logo artwork is password protected and its use is controlled by University Relations.
-                html.P(
-                    "UCD Michael Smurfit Graduate Business School, FIN41660 Financial Econometrics",
-                    className="wordmark",
+                # Crest from ucd.ie (t4media/crest-ucd.svg). For internal coursework use only.
+                html.Img(
+                    src=app.get_asset_url("ucd-crest.svg"),
+                    alt="University College Dublin",
+                    className="crest",
                 ),
-                html.H1("The Forecasting Horserace"),
-                html.P(
-                    "Greek 10-year government bond yield, % p.a., monthly. Source: OECD via FRED (IRLTLT01GRM156N)."
+                html.Div(
+                    [
+                        html.P(
+                            "UCD Michael Smurfit Graduate Business School, FIN41660 Financial Econometrics",
+                            className="wordmark",
+                        ),
+                        html.H1("The Forecasting Horserace"),
+                        html.P(
+                            "Greek 10-year government bond yield, % p.a., monthly. Source: OECD via FRED (IRLTLT01GRM156N)."
+                        ),
+                    ]
                 ),
             ]
         ),
@@ -214,7 +320,17 @@ app.layout = html.Div(
                 html.Main(
                     [
                         html.Div(id="error", className="error"),
-                        html.Div(id="kpis", className="kpis"),
+                        # blur instead of blanking while the callback recomputes
+                        dcc.Loading(
+                            html.Div(id="kpis", className="kpis"),
+                            type="dot",
+                            delay_show=250,
+                            show_initially=False,
+                            overlay_style={
+                                "visibility": "visible",
+                                "filter": "blur(2px)",
+                            },
+                        ),
                         dcc.Tabs(
                             [
                                 dcc.Tab(
@@ -297,7 +413,12 @@ def update(n_eval, h, events):
     split = Y.index[N - n_eval]
     naive = board.loc["Naive"]
     kpis = [
-        kpi("Latest yield", f"{Y.iloc[-1]:.2f}%", f"{Y.index[-1]:%b %Y}"),
+        kpi(
+            "Latest yield",
+            f"{Y.iloc[-1]:.2f}%",
+            f"{Y.iloc[-1] - Y.iloc[-2]:+.2f} pp vs {Y.index[-2]:%b}, {Y.index[-1]:%b %Y}",
+            sparkline(Y.iloc[-36:]),
+        ),
         kpi("Sample", f"{N} months", f"{Y.index[0]:%b %Y} to {Y.index[-1]:%b %Y}"),
         kpi(
             "Estimation / evaluation",
