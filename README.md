@@ -36,9 +36,12 @@ Then open http://127.0.0.1:8050 in a browser. Stop the server with Ctrl+C. Next 
 `source .venv/bin/activate` and `python3 app.py` are needed. The other scripts above run the
 same way with `python3`.
 
-On a Mac you can instead double-click `start.command` (after the setup above): it starts the
-server and opens the dashboard in your browser. Close its Terminal window to stop it. If macOS
-blocks it the first time, right-click it, choose Open, then confirm.
+On a Mac you can instead double-click `start.command` (after the setup above). With Chrome or
+Edge installed it opens the dashboard as an app window with a loading screen, the Terminal
+window closes itself, and closing the app window stops everything (log in
+`~/Library/Application Support/ForecastingHorserace`). Without Chrome or Edge it opens the
+dashboard in your browser instead; close its Terminal window to stop it. If macOS blocks it the
+first time, right-click it, choose Open, then confirm.
 
 ## Files
 
@@ -48,9 +51,9 @@ blocks it the first time, right-click it, choose Open, then confirm.
 | `app.py` | Dash dashboard. Controls: evaluation window length, horizon (h = 1 or 3). |
 | `reproduce.py` | Standalone script that prints the scoreboard for the default settings. |
 | `fetch_data.py` | Downloads the series from FRED (no API key) into `data/`. |
-| `launcher.pyw`, `loading.html` | Windows app launcher (needs Edge): loading screen, then the dashboard; closing the window stops the server. Log in `%LOCALAPPDATA%\ForecastingHorserace`. |
+| `launcher.pyw`, `loading.html` | App launcher (Windows: Edge; Mac: Chrome or Edge): loading screen, then the dashboard; closing the window stops the server. Log in `%LOCALAPPDATA%\ForecastingHorserace`. |
 | `start.bat` | Runs `launcher.pyw` without a console. |
-| `start.command` | Mac launcher: starts the server and opens the dashboard in the browser. |
+| `start.command` | Mac launcher: runs `launcher.pyw` and closes its Terminal window (falls back to the browser without Chrome or Edge). |
 | `assets/style.css` | Dashboard styling (Dash loads it automatically). |
 | `assets/team-mark.png`, `team-lockup.png`, `favicon.ico` | The Trojan Horse Race logo: header mark, full logo with name, browser/taskbar icon. |
 
