@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forecasting Horserace</title>
+<style>
+  :root { --bg: #f6f7f9; --fg: #1b2430; --muted: #5b6573; --accent: #004377; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0f1419; --fg: #e6e9ee; --muted: #9aa4b2; --accent: #5aa9e6; } }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--fg); font-family: Arial, "Helvetica Neue", Helvetica, sans-serif;
+         display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; }
+  img { width: 96px; height: auto; }
+  .bar { width: 180px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 20%, transparent); overflow: hidden; }
+  .bar::after { content: ""; display: block; width: 40%; height: 100%; background: var(--accent); animation: slide 1.1s ease-in-out infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+  p { margin: 0; color: var(--muted); font-size: 14px; text-align: center; max-width: 360px; }
+</style>
+</head>
+<body>
+<img src="assets/team-mark.png" alt="">
+<div class="bar" id="bar"></div>
+<p id="msg">Starting the Forecasting Horserace...</p>
+<script>
+  // Poll the server by loading one of its images (works from file:// without CORS), then switch to it.
+  const url = "http://127.0.0.1:8050";
+  const started = Date.now();
+  function poll() {
+    const img = new Image();
+    img.onload = () => location.replace(url);
+    img.onerror = () => {
+      if (Date.now() - started > 90000) {
+        document.getElementById("bar").remove();
+        document.getElementById("msg").textContent =
+          "The server did not start. Run \"python app.py\" in the project folder to see the error.";
+      } else setTimeout(poll, 300);
+    };
+    img.src = url + "/assets/team-mark.png?t=" + Date.now();
+  }
+  poll();
+</script>
+</body>
+</html>

@@ -10,8 +10,8 @@ controls and the naive benchmark work; the OLS, ARIMA and GARCH models are not b
 
 Python 3.11 or 3.12.
 
-On Windows, after installing the requirements, double-click `start.bat`: it starts the server and opens
-the dashboard in its own window. Close the minimised "Horserace server" window to stop it.
+On Windows, after installing the requirements, double-click `start.bat` (or `launcher.pyw`): it opens the
+dashboard as an app window with a loading screen, no console. Close the window to stop the app.
 
 ```
 pip install -r requirements.txt
@@ -48,7 +48,8 @@ blocks it the first time, right-click it, choose Open, then confirm.
 | `app.py` | Dash dashboard. Controls: evaluation window length, horizon (h = 1 or 3). |
 | `reproduce.py` | Standalone script that prints the scoreboard for the default settings. |
 | `fetch_data.py` | Downloads the series from FRED (no API key) into `data/`. |
-| `start.bat` | Windows launcher: starts the server and opens the app window. |
+| `launcher.pyw`, `loading.html` | Windows app launcher (needs Edge): loading screen, then the dashboard; closing the window stops the server. Log in `%LOCALAPPDATA%\ForecastingHorserace`. |
+| `start.bat` | Runs `launcher.pyw` without a console. |
 | `start.command` | Mac launcher: starts the server and opens the dashboard in the browser. |
 | `assets/style.css` | Dashboard styling (Dash loads it automatically). |
 | `assets/team-mark.png`, `team-lockup.png`, `favicon.ico` | The Trojan Horse Race logo: header mark, full logo with name, browser/taskbar icon. |
