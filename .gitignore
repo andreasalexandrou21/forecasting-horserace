@@ -6,3 +6,5 @@ venv/
 .idea/
 .claude/
 *.mp4
+src/.DS_Store
+.gitignore
