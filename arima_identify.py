@@ -7,8 +7,10 @@ import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from statsmodels.graphics.tsaplots import plot_acf, plot_pacf
+from statsmodels.stats.diagnostic import acorr_ljungbox
 from statsmodels.tools.sm_exceptions import InterpolationWarning
-from statsmodels.tsa.stattools import adfuller, kpss
+from statsmodels.tsa.stattools import acf, adfuller, kpss, pacf
 
 from horserace import DEFAULT_EVAL, load_data
 
@@ -96,8 +98,38 @@ def step2_choose_d(est):
     print(f"lag-1 autocorrelation of dy: {est.diff().autocorr():.3f}")
 
 
+def step3_acf_pacf(est, nlags=24):
+    """Step 3: ACF and PACF of dy to read off candidate p and q (A-32).
+
+    AR(p): PACF cuts off after p. MA(q): ACF cuts off after q. Bands +-1.96/sqrt(T).
+    """
+    dy = est.diff().dropna()
+    fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
+    plot_acf(dy, lags=nlags, zero=False, ax=axes[0], title="ACF of dy")
+    plot_pacf(dy, lags=nlags, zero=False, ax=axes[1], method="ywm", title="PACF of dy")
+    fig.tight_layout()
+    fig.savefig(OUT / "step3_acf_pacf.png", dpi=120)
+
+    r = acf(dy, nlags=nlags)
+    p = pacf(dy, nlags=nlags, method="ywm")
+    band = 1.96 / len(dy) ** 0.5
+    print(f"\nStep 3: ACF/PACF of dy, T = {len(dy)}, band +-{band:.3f} (* = outside)")
+    print(f"{'lag':>4}{'ACF':>8}{'PACF':>8}")
+    for k in range(1, nlags + 1):
+        a = "*" if abs(r[k]) > band else " "
+        b = "*" if abs(p[k]) > band else " "
+        print(f"{k:4d}{r[k]:7.3f}{a}{p[k]:7.3f}{b}")
+
+    # Is there anything to model at all? H0: dy is white noise (B-69, m about 20 monthly).
+    lb = acorr_ljungbox(dy, lags=[6, 12, 24])
+    print("Ljung-Box on dy (H0: no autocorrelation up to lag m):")
+    for m, row in lb.iterrows():
+        print(f"  m = {m:2d}: Q = {row.lb_stat:6.2f}, p = {row.lb_pvalue:.3f}")
+
+
 if __name__ == "__main__":
     y, filled = load_data()
     est, _ = split(y)
     step1_plot(y, est, filled)
     step2_choose_d(est)
+    step3_acf_pacf(est)
