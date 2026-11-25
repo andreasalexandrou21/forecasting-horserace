@@ -7,8 +7,10 @@ import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from statsmodels.graphics.gofplots import qqplot
 from statsmodels.graphics.tsaplots import plot_acf, plot_pacf
-from statsmodels.stats.diagnostic import acorr_ljungbox
+from statsmodels.stats.diagnostic import acorr_ljungbox, het_arch
+from statsmodels.stats.stattools import jarque_bera
 from statsmodels.tools.sm_exceptions import ConvergenceWarning, InterpolationWarning
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.stattools import acf, adfuller, kpss, pacf
@@ -167,6 +169,51 @@ def step4_select(est, max_order=4, m=20, top=8):
     print(f"Random walk (0,1,0): BIC {rw[3]:.2f}, residual LB p {rw[4]:.3f}")
 
 
+def step5_diagnose(est, orders=((4, 1, 0), (2, 1, 0)), plot_order=(4, 1, 0)):
+    """Step 5: residual checks on the chosen model and its runner-up (B-69 to B-77).
+
+    Ljung-Box (no autocorrelation left), Jarque-Bera (normal errors), ARCH-LM
+    (constant variance; if rejected, GARCH). First residual dropped: with d = 1 it is
+    just the first level.
+    """
+    print("\nStep 5: residual diagnostics (p-values; small = problem)")
+    print(
+        f"{'order':<10}{'AR roots':>10}{'LB 6':>8}{'LB 12':>8}{'LB 24':>8}"
+        f"{'JB':>8}{'skew':>7}{'kurt':>7}{'ARCH 1':>8}{'ARCH 12':>9}"
+    )
+    for order in orders:
+        res = ARIMA(est, order=order).fit()
+        e = res.resid.iloc[1:]
+        k = order[0] + order[2]
+        lb = acorr_ljungbox(e, lags=[6, 12, 24], model_df=k)["lb_pvalue"]
+        _, jb_p, skew, kurt = jarque_bera(e)
+        arch1 = het_arch(e, nlags=1)[1]
+        arch12 = het_arch(e, nlags=12)[1]
+        # Stationary AR part: all roots outside the unit circle.
+        min_root = min(abs(res.arroots)) if order[0] else float("nan")
+        print(
+            f"{str(order):<10}{min_root:10.2f}"
+            + "".join(f"{v:8.3f}" for v in lb)
+            + f"{jb_p:8.3f}{skew:7.2f}{kurt:7.2f}{arch1:8.3f}{arch12:9.3f}"
+        )
+        if order == plot_order:
+            plot_e, plot_k = e, k
+
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7))
+    axes[0, 0].plot(plot_e.index, plot_e, lw=0.9, color="black")
+    axes[0, 0].axhline(0, color="grey", lw=0.6)
+    axes[0, 0].set(title=f"Residuals, ARIMA{plot_order}", ylabel="pp")
+    plot_acf(plot_e, lags=24, zero=False, ax=axes[0, 1], title="ACF of residuals")
+    plot_acf(
+        plot_e**2, lags=24, zero=False, ax=axes[1, 0], title="ACF of squared residuals"
+    )
+    qqplot(plot_e, line="s", ax=axes[1, 1])
+    axes[1, 1].set_title("Normal QQ plot")
+    fig.tight_layout()
+    fig.savefig(OUT / "step5_residuals.png", dpi=120)
+    print(f"(plot: ARIMA{plot_order}, {plot_k} ARMA parameters)")
+
+
 if __name__ == "__main__":
     y, filled = load_data()
     est, _ = split(y)
@@ -174,3 +221,4 @@ if __name__ == "__main__":
     step2_choose_d(est)
     step3_acf_pacf(est)
     step4_select(est)
+    step5_diagnose(est)
