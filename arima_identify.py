@@ -9,7 +9,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 from statsmodels.graphics.tsaplots import plot_acf, plot_pacf
 from statsmodels.stats.diagnostic import acorr_ljungbox
-from statsmodels.tools.sm_exceptions import InterpolationWarning
+from statsmodels.tools.sm_exceptions import ConvergenceWarning, InterpolationWarning
+from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.stattools import acf, adfuller, kpss, pacf
 
 from horserace import DEFAULT_EVAL, load_data
@@ -127,9 +128,49 @@ def step3_acf_pacf(est, nlags=24):
         print(f"  m = {m:2d}: Q = {row.lb_stat:6.2f}, p = {row.lb_pvalue:.3f}")
 
 
+def step4_select(est, max_order=4, m=20, top=8):
+    """Step 4: fit every ARIMA(p,1,q) with p, q <= max_order by ML, rank by AIC and BIC.
+
+    No constant: with d = 1 it would be a drift, and a yield cannot drift forever.
+    Ljung-Box on residuals with m - p - q degrees of freedom (B-69, m about 20 monthly).
+    """
+    rows = []
+    for p in range(max_order + 1):
+        for q in range(max_order + 1):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                res = ARIMA(est, order=(p, 1, q)).fit()
+            converged = not any(
+                issubclass(w.category, ConvergenceWarning) for w in caught
+            )
+            lb_p = acorr_ljungbox(res.resid.iloc[1:], lags=[m], model_df=p + q)[
+                "lb_pvalue"
+            ].iloc[0]
+            rows.append((p, q, res.aic, res.bic, lb_p, converged))
+
+    best_aic = min(r[2] for r in rows)
+    best_bic = min(r[3] for r in rows)
+    print(f"\nStep 4: ARIMA(p,1,q), p, q <= {max_order}, ranked by BIC (top {top})")
+    print(f"{'order':<12}{'AIC':>9}{'dAIC':>7}{'BIC':>9}{'dBIC':>7}{'LB p':>8}  note")
+    for p, q, aic, bic, lb_p, ok in sorted(rows, key=lambda r: r[3])[:top]:
+        note = "" if ok else "did not converge"
+        print(
+            f"({p},1,{q}){'':<5}{aic:9.2f}{aic - best_aic:7.2f}{bic:9.2f}"
+            f"{bic - best_bic:7.2f}{lb_p:8.3f}  {note}"
+        )
+    best = min(rows, key=lambda r: r[2])
+    print(
+        f"Best by AIC: ({best[0]},1,{best[1]}), LB p {best[4]:.3f}"
+        f"{'' if best[5] else ', did not converge'}"
+    )
+    rw = next(r for r in rows if r[:2] == (0, 0))
+    print(f"Random walk (0,1,0): BIC {rw[3]:.2f}, residual LB p {rw[4]:.3f}")
+
+
 if __name__ == "__main__":
     y, filled = load_data()
     est, _ = split(y)
     step1_plot(y, est, filled)
     step2_choose_d(est)
     step3_acf_pacf(est)
+    step4_select(est)
