@@ -1,4 +1,6 @@
-"""Forecasting Horserace dashboard (initial version). Run: python app.py"""
+"""Forecasting Horserace dashboard. Run: python app.py"""
+
+from functools import lru_cache
 
 import plotly.graph_objects as go
 import plotly.io as pio
@@ -8,12 +10,19 @@ from horserace import (
     DEFAULT_EVAL,
     HORIZONS,
     MIN_EVAL,
+    format_arima_spec,
     load_data,
     run_mean_race,
 )
 
 Y, FILLED = load_data()
 N = len(Y)
+
+
+@lru_cache(maxsize=32)
+def cached_mean_race(n_eval, h):
+    """Avoid refitting ARIMA when only chart options or the theme change."""
+    return run_mean_race(Y, n_eval, h)
 
 # One colour per model everywhere (Okabe-Ito, colourblind-safe). Add OLS/ARIMA/GARCH here.
 # "Actual" is drawn in the theme's ink colour so it stays visible in dark mode.
@@ -432,7 +441,8 @@ tabs = dcc.Tabs(
                 html.Div(id="board"),
                 html.P(
                     "Ratio = model loss / naive loss. Below 1 beats the naive random walk. "
-                    "Best RMSE marked. OLS and ARIMA columns appear once added to horserace.py; "
+                    "Best RMSE marked. The ARIMA order is selected by BIC on the initial "
+                    "training window, then re-estimated at every forecast origin. OLS and "
                     "Diebold-Mariano p-values come next.",
                     className="hint",
                 ),
@@ -552,16 +562,20 @@ app.clientside_callback(
 def update(n_eval, h, events, dark):
     th = "dark" if dark else "light"
     try:
-        fc, board = run_mean_race(Y, int(n_eval), int(h))
+        n_eval, h = int(n_eval), int(h)
+        fc, board = cached_mean_race(n_eval, h)
     except (ValueError, TypeError) as e:
         # Invalid inputs show a message and fall back to the defaults instead of crashing.
         n_eval, h = DEFAULT_EVAL, 1
-        fc, board = run_mean_race(Y, n_eval, h)
+        fc, board = cached_mean_race(n_eval, h)
         err = f"{e} Showing the default settings instead."
     else:
         err = ""
     split = Y.index[N - n_eval]
     naive = board.loc["Naive"]
+    arima = board.loc["ARIMA"]
+    arima_spec = board.attrs["arima_spec"]
+    arima_label = format_arima_spec(arima_spec["order"], arima_spec["trend"])
     kpis = [
         kpi(
             "Latest yield",
@@ -580,8 +594,19 @@ def update(n_eval, h, events, dark):
             f"{naive['RMSE']:.3f} pp",
             f"MAE {naive['MAE']:.3f} pp",
         ),
+        kpi(
+            f"ARIMA RMSE, h={h}",
+            f"{arima['RMSE']:.3f} pp",
+            f"{arima_label}; ratio {arima['RMSE ratio']:.3f}",
+        ),
     ]
-    split_text = f"Estimation: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}."
+    split_text = (
+        f"Pre-evaluation sample: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. "
+        f"Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}. "
+        f"Initial h={h} forecast origin: {Y.index[N - n_eval - h]:%b %Y}. "
+        f"Selected {arima_label} there by BIC ({arima_spec['bic']:.1f}) from "
+        f"{arima_spec['candidates']} converged candidates."
+    )
     return (
         kpis,
         data_figure(split, bool(events), th),
