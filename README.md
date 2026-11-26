@@ -4,7 +4,7 @@ FIN41660 Financial Econometrics group project (UCD Smurfit, 2026/27) by **The Tr
 race to forecast the monthly Greek 10-year government bond yield, against a naive benchmark.
 
 **Status:** data loading, interactive controls, the naive benchmark and a leakage-free
-expanding-window ARIMA race work. OLS and GARCH are not built yet.
+Box-Jenkins ARIMA race work. OLS and GARCH are not built yet.
 
 ## Run it
 
@@ -73,10 +73,11 @@ first time, right-click it, choose Open, then confirm.
 - The evaluation window is the last *n* months (default 78, about 25%; minimum 60 per the
   brief). The rest is the estimation window.
 - **Naive benchmark:** random walk, the forecast of y(t+h) made at t is y(t).
-- **ARIMA:** select among p,q = 0,1,2 and d = 0,1 by BIC using only the initial
-  training sample. The selected order is held fixed, coefficients are re-estimated on
-  an expanding window at every forecast origin, and the genuine h-step forecast is used.
-  For d=0 candidates include a mean; for d=1 candidates are tried with and without drift.
+- **ARIMA:** the Box-Jenkins workflow in `arima_identify.py` uses the initial estimation
+  sample only: ADF/KPSS support first differencing; ACF/PACF and candidate fits identify
+  ARIMA(4,1,0) without drift; residual Ljung-Box checks support the four-lag model. That
+  order is then held fixed in the race, coefficients are re-estimated on an expanding
+  window at every forecast origin, and the genuine h-step forecast is used.
 - **Losses:** RMSE and MAE, plus each model's ratio to the naive loss (below 1 beats naive).
 
 ## Adding a model

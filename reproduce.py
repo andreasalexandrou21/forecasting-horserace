@@ -20,7 +20,7 @@ if __name__ == "__main__":
         print(f"\nMean race, h={h}, evaluation window {DEFAULT_EVAL} months")
         spec = board.attrs["arima_spec"]
         print(
-            f"Selected {format_arima_spec(spec['order'], spec['trend'])} by BIC "
-            f"({spec['bic']:.2f}; {spec['candidates']} converged candidates)"
+            f"{format_arima_spec(spec['order'], spec['trend'])} fixed by "
+            "Box-Jenkins identification; expanding-window coefficient re-estimation"
         )
         print(board.round(4).to_string())

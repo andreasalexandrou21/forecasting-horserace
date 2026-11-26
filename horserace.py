@@ -16,8 +16,11 @@ MIN_EVAL = 60  # brief 2.1: at least 60 monthly out-of-sample forecasts
 MIN_EST = 60  # our choice: keep at least 5 years to estimate on
 HORIZONS = (1, 3)  # brief 2.3: h=1 mandatory, h=3 extra credit for monthly data
 DEFAULT_EVAL = 78  # last ~25% of 310 months (brief: 20-30% is a reasonable default)
-ARIMA_MAX_P = 2
-ARIMA_MAX_Q = 2
+# Identified on the initial estimation sample by the Box-Jenkins workflow in
+# arima_identify.py: d from ADF/KPSS, p/q from ACF/PACF plus candidate fits,
+# followed by residual Ljung-Box diagnostics. No drift is used for the I(1) yield.
+BOX_JENKINS_ORDER = (4, 1, 0)
+BOX_JENKINS_TREND = "n"
 
 
 def load_data(path=DATA_PATH):
@@ -67,17 +70,6 @@ def mae(err):
     return float(np.mean(np.abs(err)))
 
 
-def arima_candidates(max_p=ARIMA_MAX_P, max_q=ARIMA_MAX_Q):
-    """Return the small candidate set considered on initial training data only."""
-    candidates = []
-    for p in range(max_p + 1):
-        for q in range(max_q + 1):
-            candidates.append(((p, 0, q), "c"))
-            candidates.append(((p, 1, q), "n"))
-            candidates.append(((p, 1, q), "t"))
-    return candidates
-
-
 def format_arima_spec(order, trend):
     """Human-readable model label for the dashboard and reproduction output."""
     suffix = {"c": " + mean", "t": " + drift", "n": ""}[trend]
@@ -97,34 +89,18 @@ def fit_arima(y_train, order, trend):
         ).fit()
 
 
-def select_arima_spec(y_train, candidates=None):
-    """Select an ARIMA specification by minimum BIC using training data only."""
-    candidates = candidates or arima_candidates()
-    fitted = []
-    for order, trend in candidates:
-        try:
-            result = fit_arima(y_train, order, trend)
-        except (ValueError, np.linalg.LinAlgError):
-            continue
-        converged = result.mle_retvals.get("converged", True)
-        if converged and np.isfinite(result.bic):
-            fitted.append((float(result.bic), order, trend))
-    if not fitted:
-        raise RuntimeError("No ARIMA candidate converged on the initial training sample.")
-    bic, order, trend = min(fitted, key=lambda x: x[0])
-    return {"order": order, "trend": trend, "bic": bic, "candidates": len(fitted)}
-
-
 def expanding_arima_forecast(y, n_eval, h, spec=None):
     """Make leakage-free expanding-window forecasts for the evaluation targets.
 
-    For target s, the origin is s-h. The order is selected once at the first
-    origin and then held fixed, while coefficients are re-estimated at every origin.
+    For target s, the origin is s-h. The Box-Jenkins order is held fixed, while
+    coefficients are re-estimated using only observations available at every origin.
     """
     first_target = len(y) - n_eval
-    first_origin = first_target - h
-    selection_sample = y.iloc[: first_origin + 1]
-    spec = spec or select_arima_spec(selection_sample)
+    spec = spec or {
+        "order": BOX_JENKINS_ORDER,
+        "trend": BOX_JENKINS_TREND,
+        "method": "Box-Jenkins",
+    }
 
     values = []
     for target in range(first_target, len(y)):
@@ -182,7 +158,7 @@ if __name__ == "__main__":
         y,
         MIN_EVAL,
         1,
-        {"order": (0, 1, 0), "trend": "n", "bic": np.nan, "candidates": 1},
+        {"order": (0, 1, 0), "trend": "n", "method": "alignment test"},
     )
     assert np.allclose(rw, naive_forecast(y, MIN_EVAL, 1))
     print("horserace self-check passed (including ARIMA alignment)")

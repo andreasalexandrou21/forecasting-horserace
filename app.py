@@ -441,8 +441,9 @@ tabs = dcc.Tabs(
                 html.Div(id="board"),
                 html.P(
                     "Ratio = model loss / naive loss. Below 1 beats the naive random walk. "
-                    "Best RMSE marked. The ARIMA order is selected by BIC on the initial "
-                    "training window, then re-estimated at every forecast origin. OLS and "
+                    "Best RMSE marked. ARIMA(4,1,0) is identified by the Box-Jenkins "
+                    "procedure on the initial training window, then re-estimated at every "
+                    "forecast origin. OLS and "
                     "Diebold-Mariano p-values come next.",
                     className="hint",
                 ),
@@ -595,7 +596,7 @@ def update(n_eval, h, events, dark):
             f"MAE {naive['MAE']:.3f} pp",
         ),
         kpi(
-            f"ARIMA RMSE, h={h}",
+            f"Box-Jenkins ARIMA RMSE, h={h}",
             f"{arima['RMSE']:.3f} pp",
             f"{arima_label}; ratio {arima['RMSE ratio']:.3f}",
         ),
@@ -604,8 +605,8 @@ def update(n_eval, h, events, dark):
         f"Pre-evaluation sample: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. "
         f"Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}. "
         f"Initial h={h} forecast origin: {Y.index[N - n_eval - h]:%b %Y}. "
-        f"Selected {arima_label} there by BIC ({arima_spec['bic']:.1f}) from "
-        f"{arima_spec['candidates']} converged candidates."
+        f"{arima_label} fixed by Box-Jenkins identification; coefficients re-estimated "
+        f"on an expanding window at every origin."
     )
     return (
         kpis,
