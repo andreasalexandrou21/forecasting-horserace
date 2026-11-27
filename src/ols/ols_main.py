@@ -14,23 +14,17 @@ max_lag = 4
 df = ols.create_lags(df, max_lag=max_lag)
 # 3. Create crisis dummy
 # Candidate crisis periods for the Greek bond-yield model
-crisis_periods = [
-    ("2008-09", "2009-09"),  # Global financial crisis
-    ("2009-10", "2012-12"),  # Greek sovereign debt crisis
-    ("2015-01", "2015-08"),  # Greek banking and bailout crisis
-    ("2020-03", "2020-12"),  # COVID-19 shock
-    ("2022-02", "2023-12"),  # Energy and inflation shock
-]
-df = ols.create_crisis_dummy(df, crisis_periods)
+include_crisis = False
+if include_crisis:
+    crisis_periods = [
+        ("2008-09", "2009-09"),  # Global financial crisis
+        ("2009-10", "2012-12"),  # Greek sovereign debt crisis
+        ("2015-01", "2015-08"),  # Greek banking and bailout crisis
+        ("2020-03", "2020-12"),  # COVID-19 shock
+        ("2022-02", "2023-12"),  # Energy and inflation shock
+    ]
+    df = ols.create_crisis_dummy(df, crisis_periods)
 
-# Check the resulting data
-# print(df[[
-#     "gr10y_yield_pct",
-#     "inflation_lag1",
-#     "german_yield_lag1",
-#     "unemployment_lag1",
-#     "interbank_lag1"
-# ]].head(10))
 # 4. Define explanatory variables
 variables = [
     "inflation",
@@ -44,7 +38,8 @@ best_orders, best_bic = ols.select_lags(
     variables=variables,
     max_lag=max_lag,
     start=estimation_window_start,
-    end=target_month
+    end=forecast_origin,
+    include_crisis=include_crisis
 )
 
 print("\nSelected lag orders:")
@@ -57,7 +52,8 @@ features = [
     for lag in range(1, order + 1)
 ]
 # 6. Include crisis dummy
-features.append("crisis_dummy")
+if include_crisis:
+    features.append("crisis_dummy")
 # 7. Check the resulting data
 print(df[[Y, *features]].head(10))
 

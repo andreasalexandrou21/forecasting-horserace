@@ -1,5 +1,6 @@
 
 import pandas as pd
+from statsmodels.tsa.stattools import adfuller
 
 def load_data(file_path):
     """
@@ -60,10 +61,11 @@ from itertools import product
 import statsmodels.formula.api as smf
 
 
-def select_lags(df, target, variables, max_lag, start, end):
+def select_lags(df, target, variables, max_lag, start, end, include_crisis=False):
     """
     Select lag orders for each variable using BIC.
     Each selected order includes lags 1 through p.
+    The crisis dummy is optional.
     """
     # Fix the estimation sample for fair comparison
     all_lags = [
@@ -71,30 +73,46 @@ def select_lags(df, target, variables, max_lag, start, end):
         for variable in variables
         for lag in range(1, max_lag + 1)
     ]
+    # Define required columns
+    required_columns = [target, *all_lags]
+    if include_crisis:
+        required_columns.append("crisis_dummy")
+    # Use the same estimation sample for all models
     sample = df.loc[start:end].dropna(
-        subset=[target, *all_lags, "crisis_dummy"]
+        subset=required_columns
     )
     if sample.empty:
-        raise ValueError("No complete training observations.")
+        raise ValueError(
+            "No complete training observations."
+        )
+    # Initialise BIC comparison
     best_bic = float("inf")
     best_orders = None
     # Try every combination of lag orders
-    for orders in product(range(1, max_lag + 1),
-                          repeat=len(variables)):
+    for orders in product(
+        range(1, max_lag + 1),
+        repeat=len(variables)
+    ):
         features = [
             f"{variable}_lag{lag}"
             for variable, order in zip(variables, orders)
             for lag in range(1, order + 1)
         ]
-        features.append("crisis_dummy")
+        # Include crisis dummy only when requested
+        if include_crisis:
+            features.append("crisis_dummy")
+        # Construct and estimate the OLS model
         formula = target + " ~ " + " + ".join(features)
-        model = smf.ols(formula, data=sample).fit()
+        model = smf.ols(
+            formula,
+            data=sample
+        ).fit()
+        # Store the model with the lowest BIC
         if model.bic < best_bic:
             best_bic = model.bic
             best_orders = dict(zip(variables, orders))
     return best_orders, best_bic
 
-from statsmodels.tsa.stattools import adfuller
 
 
 def adf_test(df, variable):
