@@ -1,6 +1,7 @@
 
 import pandas as pd
 from statsmodels.tsa.stattools import adfuller
+from statsmodels.tsa.stattools import kpss
 
 def load_data(file_path):
     """
@@ -30,9 +31,10 @@ def load_data(file_path):
     return df
 
 
-def create_lags(df, max_lag=6):
+def create_lags(df, max_lag=4, difference_orders=None):
     """
-    Create lags from 1 to max_lag for each predictor.
+    Transform predictors using specified difference orders
+    and generate lags 1 through max_lag.
     """
     df = df.copy()
     variables = {
@@ -41,9 +43,23 @@ def create_lags(df, max_lag=6):
         "unemployment": "gr_unemployment_pct",
         "interbank": "gr3m_interbank_pct"
     }
+    if difference_orders is None:
+        difference_orders = {}
     for name, column in variables.items():
+        # Get the specified difference order
+        d = difference_orders.get(name, 0)
+        if d not in (0, 1, 2):
+            raise ValueError(
+                f"Invalid difference order for {name}: {d}"
+            )
+        # Transform the original variable
+        transformed = df[column].copy()
+
+        for _ in range(d):
+            transformed = transformed.diff()
+        # Generate lagged transformed variables
         for lag in range(1, max_lag + 1):
-            df[f"{name}_lag{lag}"] = df[column].shift(lag)
+            df[f"{name}_lag{lag}"] = transformed.shift(lag)
     return df
 
 def create_crisis_dummy(df, crisis_periods):
@@ -139,3 +155,27 @@ def adf_test(df, variable):
         print("Fail to reject H0: Insufficient evidence of stationarity.")
     return result
 
+def kpss_test(df, variable):
+    """
+    KPSS test for level stationarity.
+    H0: The series is stationary.
+    H1: The series is nonstationary.
+    """
+    series = df[variable].dropna()
+    result = kpss(
+        series,
+        regression="c",
+        nlags="auto"
+    )
+    print(f"\nKPSS Test: {variable}")
+    print(f"KPSS Statistic: {result[0]:.4f}")
+    print(f"p-value: {result[1]:.6f}")
+    print(f"Selected lags: {result[2]}")
+    print("\nCritical Values:")
+    for level, value in result[3].items():
+        print(f"{level}: {value:.4f}")
+    if result[1] < 0.05:
+        print("Reject H0: Evidence against stationarity.")
+    else:
+        print("Fail to reject H0: Stationarity not rejected.")
+    return result
