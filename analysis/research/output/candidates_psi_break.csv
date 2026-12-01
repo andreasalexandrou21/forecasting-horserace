@@ -1,0 +1,8 @@
+model,regressors,sample,N,R2,adj_R2,BIC,BG4_p,BG12_p,max_VIF,max_ADF_p,n_val,val_RMSE_ratio,DM_t,DM_p,note
+"P0 baseline regressors, PSI break removed",dy_lag1 + dy_lag2 + d_bund + d_ecb,2001-03..2020-03,226,0.2017,0.1873,538.9697,0.0002,0.0000,1.2273,0.0001,64,1.0262,0.3373,0.7359,
+"P1 dy(t) only, PSI break removed (not allowed: no economic regressor)",dy_lag1,2001-02..2020-03,227,0.1971,0.1935,525.2892,0.0014,0.0000,1.0000,0.0000,64,1.0263,0.3453,0.7299,
+"P2 dy(t) + ECB + Portugal, PSI break removed",dy_lag1 + d_ecb + d_portugal,2001-02..2020-03,227,0.2040,0.1933,534.1731,0.1640,0.0005,1.3439,0.0001,64,1.0305,0.4084,0.6830,
+"P3 dy lags + ECB + Portugal, PSI break removed",dy_lag1 + dy_lag2 + d_ecb + d_portugal,2001-03..2020-03,226,0.2057,0.1913,537.8341,0.1318,0.0001,1.6320,0.0001,64,1.0268,0.3558,0.7220,
+"P4 dy lags + Bund + Portugal, PSI break removed",dy_lag1 + dy_lag2 + d_bund + d_portugal,2001-03..2020-03,226,0.2024,0.1880,538.7681,0.3541,0.0003,1.7487,0.0000,64,1.0418,0.5247,0.5998,
+"P5 dy lags + Bund + Spain + Portugal, PSI break removed",dy_lag1 + dy_lag2 + d_bund + d_spain + d_portugal,2001-03..2020-03,226,0.2161,0.1983,540.2866,0.5602,0.0004,1.9095,0.0000,64,1.0250,0.3139,0.7536,
+"P6 dy(t) + averaging gaps, PSI break removed",dy_lag1 + gap_bund + gap_sovciss,2001-02..2020-03,227,0.2077,0.1971,533.1166,0.0081,0.0005,1.0731,0.0000,64,1.0568,0.7230,0.4697,

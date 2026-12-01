@@ -1,0 +1,16 @@
+,ADF p
+target,0.0000
+dy_lag1,0.0000
+dy_lag2,0.0000
+d_bund,0.0000
+d_ecb,0.0001
+d_italy,0.0000
+d_spain,0.0000
+d_portugal,0.0000
+d_ireland,0.0001
+spread_bund,0.2260
+d_esi,0.0000
+d_sovciss,0.0000
+gap_bund,0.0000
+gap_sovciss,0.0000
+gap_ea_all,0.0000

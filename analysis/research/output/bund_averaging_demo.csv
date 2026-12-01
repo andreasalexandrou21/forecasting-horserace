@@ -1,0 +1,6 @@
+,value
+"R2, dBund(t+1) on gap_bund(t)",0.3896
+gap coefficient (theory: about 1),0.9404
+"R2, dBund(t+1) on dBund(t) only",0.0811
+validation RMSE ratio vs naive,0.7908
+DM p vs naive,0.0445
