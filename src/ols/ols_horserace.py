@@ -25,9 +25,6 @@ import ols_helper as ols
 
 ROOT = Path(__file__).resolve().parents[2]
 
-OUTPUT_DIR = ROOT / "outputs" / "ols"
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
 TRAIN_START = pd.Period("2001-01", freq="M")
 FIRST_TARGET = pd.Period("2015-01", freq="M")
 LAST_TARGET = pd.Period("2025-11", freq="M")
@@ -53,10 +50,11 @@ ALL_VARIABLES = [
     "interbank",
 ]
 
-# The model to examine in detail
+# Main model selected for detailed examination
 FOCUS_MODEL = "M3_Diff_NoUnemp"
-FOCUS_WINDOW = "Rolling_60"
-FOCUS_CONFIG = f"{FOCUS_MODEL}__{FOCUS_WINDOW}"
+
+M3_EXPANDING = f"{FOCUS_MODEL}__Expanding"
+M3_ROLLING = f"{FOCUS_MODEL}__Rolling_60"
 
 
 # ============================================================
@@ -70,6 +68,7 @@ def print_section(title):
 
 
 def print_table(df, decimals=4, index=False):
+
     if df.empty:
         print("No observations available.")
         return
@@ -80,36 +79,44 @@ def print_table(df, decimals=4, index=False):
 
 
 def format_p(p):
+
     if pd.isna(p):
         return "N/A"
+
     if p < 0.0001:
         return "<0.0001"
+
     return f"{p:.4f}"
 
 
 def print_best_model(metrics, title):
+
     print_section(title)
 
-    best = metrics.loc[metrics["RMSE_pp"].idxmin()]
+    best = metrics.loc[
+        metrics["RMSE_pp"].idxmin()
+    ]
 
-    print(f"Model             : {best['Model']}")
-    print(f"RMSE              : {best['RMSE_pp']:.4f} pp")
-    print(f"MAE               : {best['MAE_pp']:.4f} pp")
+    print(f"Model              : {best['Model']}")
+    print(f"RMSE               : {best['RMSE_pp']:.4f} pp")
+    print(f"MAE                : {best['MAE_pp']:.4f} pp")
     print(f"Mean forecast error: {best['Mean_Error_pp']:+.4f} pp")
-    print(f"Forecast months   : {int(best['N'])}")
+    print(f"Forecast months    : {int(best['N'])}")
 
     if best["OOS_R2_vs_Naive"] > 0:
         print("Result: Better RMSE than the naive benchmark.")
+
     elif best["OOS_R2_vs_Naive"] < 0:
         print("Result: Worse RMSE than the naive benchmark.")
+
     else:
-        print("Result: Same RMSE as the naive benchmark.")
+        print("Result: Equal RMSE to the naive benchmark.")
 
     return str(best["Model"])
 
 
 # ============================================================
-# 3. DEFINE FOUR OLS MODELS — NO M5
+# 3. DEFINE FOUR OLS MODELS
 # ============================================================
 
 MODEL_CONFIGS = {
@@ -158,16 +165,20 @@ raw = ols.load_data(
     ROOT / "data" / "fred_raw.csv"
 )
 
-# Only M3 and M4 use first-differenced yields
-raw[TARGET_CHANGE] = raw[TARGET_LEVEL].diff()
+# M3 and M4 forecast yield changes.
+raw[TARGET_CHANGE] = (
+    raw[TARGET_LEVEL].diff()
+)
 
 difference_schemes = {
+
     False: {
         "inflation": 0,
         "german_yield": 0,
         "unemployment": 0,
         "interbank": 0,
     },
+
     True: {
         "inflation": 1,
         "german_yield": 1,
@@ -179,16 +190,18 @@ difference_schemes = {
 prepared = {}
 
 for differenced, orders in difference_schemes.items():
+
     prepared[differenced] = ols.create_lags(
         raw.copy(),
         max_lag=MAX_LAG,
         difference_orders=orders,
     )
 
-print("Dataset starts :", raw.index.min())
-print("Dataset ends   :", raw.index.max())
-print("Forecast target: Greek 10-year yield (%)")
-print("Forecast horizon: One month ahead")
+print("Dataset starts   :", raw.index.min())
+print("Dataset ends     :", raw.index.max())
+print("Target           : Greek 10-year government yield")
+print("Forecast horizon : One month ahead")
+print("BIC selection    : Data through December 2014")
 
 
 # ============================================================
@@ -230,7 +243,7 @@ for model_name, config in MODEL_CONFIGS.items():
         + " + ".join(features)
     )
 
-    # Common candidate sample used for BIC selection
+    # Common candidate sample for BIC selection.
     config["required_columns"] = [
         config["target"],
         *[
@@ -258,7 +271,8 @@ def run_diagnostics(model):
     exog = model.model.exog
 
     bg = acorr_breusch_godfrey(
-        model, nlags=4
+        model,
+        nlags=4,
     )
 
     lb = acorr_ljungbox(
@@ -268,17 +282,23 @@ def run_diagnostics(model):
     )
 
     bp = het_breuschpagan(
-        residuals, exog
+        residuals,
+        exog,
     )
 
     try:
-        white = het_white(residuals, exog)
+        white = het_white(
+            residuals,
+            exog,
+        )
         white_p = float(white[1])
+
     except (ValueError, AssertionError):
         white_p = np.nan
 
     arch = het_arch(
-        residuals, nlags=4
+        residuals,
+        nlags=4,
     )
 
     jb = jarque_bera(residuals)
@@ -299,10 +319,10 @@ def run_diagnostics(model):
 
 def print_diagnostic_interpretation(row):
 
-    print_section("M3 ROLLING MODEL — RESIDUAL DIAGNOSTICS")
+    print_section(
+        f"DIAGNOSTICS — {row['model']} / {row['window']}"
+    )
 
-    print("Model         :", row["model"])
-    print("Window        :", row["window"])
     print("Snapshot      :", row["snapshot"])
     print("Forecast month:", row["forecast_month"])
     print("Observations  :", int(row["N"]))
@@ -311,39 +331,45 @@ def print_diagnostic_interpretation(row):
     print(f"Durbin-Watson : {row['DW']:.4f}")
 
     tests = {
+
         "BG_p": (
             "Breusch-Godfrey",
             "Serial correlation detected",
-            "No significant serial correlation detected",
+            "Serial correlation not rejected",
         ),
+
         "LjungBox_p": (
             "Ljung-Box",
             "Residual autocorrelation detected",
-            "Residual autocorrelation not rejected",
+            "Autocorrelation not rejected",
         ),
+
         "BP_p": (
             "Breusch-Pagan",
             "Heteroskedasticity detected",
-            "Homoskedasticity not rejected",
+            "Heteroskedasticity not detected",
         ),
+
         "White_p": (
             "White",
             "Heteroskedasticity detected",
-            "Homoskedasticity not rejected",
+            "Heteroskedasticity not detected",
         ),
+
         "ARCH_p": (
             "ARCH LM",
             "ARCH effects detected",
-            "ARCH effects not rejected",
+            "ARCH effects not detected",
         ),
+
         "JB_p": (
             "Jarque-Bera",
-            "Normality rejected",
+            "Residual normality rejected",
             "Normality not rejected",
         ),
     }
 
-    print("\nTest results (5% significance level):")
+    print("\nTests at the 5% significance level:\n")
 
     for column, (
         name, reject_text, no_reject_text
@@ -353,8 +379,10 @@ def print_diagnostic_interpretation(row):
 
         if pd.isna(p):
             result = "Unavailable"
+
         elif p < 0.05:
             result = reject_text
+
         else:
             result = no_reject_text
 
@@ -377,6 +405,7 @@ def get_training_sample(
 
     if window is None:
         start = TRAIN_START
+
     else:
         start = origin - (window - 1)
 
@@ -409,6 +438,7 @@ for model_name, config in MODEL_CONFIGS.items():
 
         first_snapshot = None
         last_snapshot = None
+
         count = 0
 
         for target in targets:
@@ -427,13 +457,16 @@ for model_name, config in MODEL_CONFIGS.items():
             )[features]
 
             previous_yield = raw[TARGET_LEVEL].get(
-                origin, np.nan
+                origin,
+                np.nan,
             )
 
             actual_yield = raw[TARGET_LEVEL].get(
-                target, np.nan
+                target,
+                np.nan,
             )
 
+            # Only evaluate valid one-step forecasts.
             if (
                 len(train) <= len(features) + 10
                 or next_x.isna().any().any()
@@ -442,7 +475,7 @@ for model_name, config in MODEL_CONFIGS.items():
             ):
                 continue
 
-            # Re-estimate at every forecast origin
+            # Re-estimate OLS at every forecast origin.
             model = smf.ols(
                 config["formula"],
                 data=train,
@@ -452,11 +485,12 @@ for model_name, config in MODEL_CONFIGS.items():
                 model.predict(next_x).iloc[0]
             )
 
-            # M3/M4 predict CHANGES; M1/M2 predict LEVELS.
+            # Convert all forecasts into yield LEVELS.
             if config["differenced"]:
                 forecast_yield = (
                     previous_yield + prediction
                 )
+
             else:
                 forecast_yield = prediction
 
@@ -478,15 +512,18 @@ for model_name, config in MODEL_CONFIGS.items():
             last_snapshot = (target, model)
             count += 1
 
-        # Diagnostics on first and last fitted regressions
+        # Residual diagnostics for first and last forecasts.
         if first_snapshot is not None:
 
-            for snapshot_name, (
-                snapshot_month, snapshot_model
-            ) in {
+            snapshots = {
                 "First": first_snapshot,
                 "Last": last_snapshot,
-            }.items():
+            }
+
+            for snapshot_name, (
+                snapshot_month,
+                snapshot_model,
+            ) in snapshots.items():
 
                 diagnostic_records.append({
                     "model": model_name,
@@ -499,7 +536,7 @@ for model_name, config in MODEL_CONFIGS.items():
         print(
             f"{model_name:<23} "
             f"{window_name:<12} "
-            f"{count:>4} forecasts"
+            f"{count:>4} valid forecasts"
         )
 
 
@@ -515,7 +552,9 @@ if forecasts.empty:
     raise ValueError("No valid forecasts generated.")
 
 forecasts["configuration"] = (
-    forecasts["model"] + "__" + forecasts["window"]
+    forecasts["model"]
+    + "__"
+    + forecasts["window"]
 )
 
 wide = forecasts.pivot(
@@ -537,8 +576,10 @@ if missing:
         f"Missing forecasting configurations: {missing}"
     )
 
-# Ensure every configuration is evaluated on identical dates
-wide = wide.dropna(subset=list(expected))
+# Ensure all 12 OLS configurations use the same months.
+wide = wide.dropna(
+    subset=list(expected)
+)
 
 if wide.empty:
     raise ValueError(
@@ -547,20 +588,25 @@ if wide.empty:
 
 wide = wide.sort_index()
 
+# Actual observed Greek yield.
 wide["actual"] = raw[TARGET_LEVEL].reindex(
     wide.index
 )
 
+# Naive one-month-ahead forecast.
 wide["Naive"] = pd.Series(
     {
         month: raw[TARGET_LEVEL].get(
-            month - 1, np.nan
+            month - 1,
+            np.nan,
         )
         for month in wide.index
     }
 )
 
-wide = wide.dropna(subset=["actual", "Naive"])
+wide = wide.dropna(
+    subset=["actual", "Naive"]
+)
 
 all_targets = pd.period_range(
     FIRST_TARGET,
@@ -572,14 +618,15 @@ excluded_months = all_targets.difference(
     wide.index
 )
 
-print("Requested period :", FIRST_TARGET, "to", LAST_TARGET)
-print("Valid months     :", len(wide))
+print("Requested period  :", FIRST_TARGET, "to", LAST_TARGET)
+print("Valid months      :", len(wide))
 print("OLS configurations:", len(expected))
 
 print("\nExcluded months:")
 
 if len(excluded_months):
     print(", ".join(map(str, excluded_months)))
+
 else:
     print("None")
 
@@ -654,8 +701,13 @@ full_metrics = calculate_metrics(wide)
 
 print_section("5. VALIDATION — MODEL SELECTION")
 
-print("Period:", validation.index.min(),
-      "to", validation.index.max())
+print(
+    "Period:",
+    validation.index.min(),
+    "to",
+    validation.index.max(),
+)
+
 print("Months:", len(validation))
 
 print("\nModels ranked by RMSE:\n")
@@ -668,7 +720,7 @@ best_overall = print_best_model(
 
 ols_validation = validation_metrics[
     validation_metrics["Model"] != "Naive"
-]
+].copy()
 
 best_ols = print_best_model(
     ols_validation,
@@ -677,7 +729,7 @@ best_ols = print_best_model(
 
 rolling_validation = ols_validation[
     ols_validation["Model"].str.contains("Rolling_")
-]
+].copy()
 
 best_rolling = print_best_model(
     rolling_validation,
@@ -691,8 +743,13 @@ best_rolling = print_best_model(
 
 print_section("6. FINAL OUT-OF-SAMPLE EVALUATION")
 
-print("Period:", final_test.index.min(),
-      "to", final_test.index.max())
+print(
+    "Period:",
+    final_test.index.min(),
+    "to",
+    final_test.index.max(),
+)
+
 print("Months:", len(final_test))
 
 print("\nAll configurations ranked by RMSE:\n")
@@ -703,125 +760,186 @@ selected_names = list(dict.fromkeys([
     best_overall,
     best_ols,
     best_rolling,
-    FOCUS_CONFIG,
+    M3_EXPANDING,
+    M3_ROLLING,
 ]))
 
 selected_final = final_metrics[
     final_metrics["Model"].isin(selected_names)
-]
+].copy()
 
-print_section("VALIDATION-SELECTED MODELS AND M3 ON FINAL TEST")
+print_section(
+    "VALIDATION-SELECTED MODELS AND M3 ON FINAL TEST"
+)
 
 print_table(selected_final)
 
 print(
-    "\nNote: Rankings above describe final performance. "
-    "Model selection was based on validation RMSE."
+    "\nModel selection uses validation RMSE; "
+    "final-period results evaluate performance."
 )
 
 
 # ============================================================
-# 14. M3 ROLLING 60 — ACTUAL VS PREDICTED
+# 14. M3 EXPANDING VS M3 ROLLING VS NAIVE
 # ============================================================
 
-print_section("7. M3 ROLLING 60 — FORECAST VERIFICATION")
+def compare_m3_period(data, period_name):
 
-comparison = final_test[
-    ["actual", FOCUS_CONFIG, "Naive"]
-].copy()
+    print_section(
+        f"7. M3 FORECAST COMPARISON — {period_name}"
+    )
 
-comparison["M3_Error_pp"] = (
-    comparison["actual"] - comparison[FOCUS_CONFIG]
-)
+    selected = data[
+        ["actual", M3_EXPANDING, M3_ROLLING, "Naive"]
+    ].copy()
 
-comparison["M3_Absolute_Error_pp"] = (
-    comparison["M3_Error_pp"].abs()
-)
+    selected = selected.rename(
+        columns={
+            "actual": "Actual_Yield",
+            M3_EXPANDING: "M3_Expanding",
+            M3_ROLLING: "M3_Rolling_60",
+            "Naive": "Naive_Forecast",
+        }
+    )
 
-comparison["Naive_Error_pp"] = (
-    comparison["actual"] - comparison["Naive"]
-)
+    selected["Expanding_Error_pp"] = (
+        selected["Actual_Yield"]
+        - selected["M3_Expanding"]
+    )
 
-comparison = comparison.rename(
-    columns={
-        "actual": "Actual_Yield",
-        FOCUS_CONFIG: "M3_Predicted_Yield",
-        "Naive": "Naive_Predicted_Yield",
+    selected["Rolling_Error_pp"] = (
+        selected["Actual_Yield"]
+        - selected["M3_Rolling_60"]
+    )
+
+    selected["Naive_Error_pp"] = (
+        selected["Actual_Yield"]
+        - selected["Naive_Forecast"]
+    )
+
+    results = []
+
+    error_columns = {
+        "M3 Expanding": "Expanding_Error_pp",
+        "M3 Rolling 60": "Rolling_Error_pp",
+        "Naive": "Naive_Error_pp",
     }
+
+    for name, error_col in error_columns.items():
+
+        errors = selected[error_col]
+
+        results.append({
+            "Model": name,
+            "N": len(errors),
+            "RMSE_pp": np.sqrt(
+                np.mean(errors ** 2)
+            ),
+            "MAE_pp": np.mean(
+                np.abs(errors)
+            ),
+            "Mean_Error_pp": np.mean(errors),
+        })
+
+    accuracy = (
+        pd.DataFrame(results)
+        .sort_values("RMSE_pp")
+        .reset_index(drop=True)
+    )
+
+    print("Period:", selected.index.min(),
+          "to", selected.index.max())
+
+    print("Forecast months:", len(selected))
+
+    print("\nForecast accuracy (lower is better):\n")
+    print_table(accuracy)
+
+    best = accuracy.iloc[0]
+
+    print(
+        f"\nLowest RMSE: {best['Model']} "
+        f"({best['RMSE_pp']:.4f} pp)"
+    )
+
+    expanding_rmse = accuracy.loc[
+        accuracy["Model"] == "M3 Expanding",
+        "RMSE_pp"
+    ].iloc[0]
+
+    rolling_rmse = accuracy.loc[
+        accuracy["Model"] == "M3 Rolling 60",
+        "RMSE_pp"
+    ].iloc[0]
+
+    difference = rolling_rmse - expanding_rmse
+
+    print("\nM3 window comparison:")
+
+    if difference < 0:
+        print(
+            f"Rolling 60 improves RMSE over Expanding "
+            f"by {abs(difference):.4f} pp."
+        )
+
+    elif difference > 0:
+        print(
+            f"Expanding improves RMSE over Rolling 60 "
+            f"by {difference:.4f} pp."
+        )
+
+    else:
+        print("Both M3 windows have equal RMSE.")
+
+    return selected, accuracy
+
+
+# Compare M3 across the full historical evaluation.
+m3_full, m3_full_accuracy = compare_m3_period(
+    wide,
+    "FULL PERIOD 2015–2025"
 )
 
-print("Model            :", FOCUS_MODEL)
-print("Window           : Rolling 60 months")
-print("Forecast horizon : One month")
-print("Period           :", comparison.index.min(),
-      "to", comparison.index.max())
-print("Forecasts        :", len(comparison))
+# Compare M3 on the final evaluation period.
+m3_final, m3_final_accuracy = compare_m3_period(
+    final_test,
+    "FINAL PERIOD 2021–2025"
+)
+
+
+# ============================================================
+# 15. ACTUAL VS PREDICTED MONTHLY VALUES
+# ============================================================
+
+print_section("8. M3 — ACTUAL VS PREDICTED YIELDS")
+
+print("Final evaluation period:")
+print(
+    m3_final.index.min(),
+    "to",
+    m3_final.index.max(),
+)
 
 print("\nLast 12 forecast months:\n")
 
+display_columns = [
+    "Actual_Yield",
+    "M3_Expanding",
+    "M3_Rolling_60",
+    "Naive_Forecast",
+    "Expanding_Error_pp",
+    "Rolling_Error_pp",
+]
+
 print_table(
-    comparison.tail(12),
+    m3_final[display_columns].tail(12),
     index=True,
 )
 
-
-# ============================================================
-# 15. M3 VS NAIVE — RMSE AND MAE
-# ============================================================
-
-print_section("8. M3 ROLLING 60 VS NAIVE BENCHMARK")
-
-m3_errors = comparison["M3_Error_pp"]
-naive_errors = comparison["Naive_Error_pp"]
-
-m3_rmse = np.sqrt(np.mean(m3_errors ** 2))
-naive_rmse = np.sqrt(np.mean(naive_errors ** 2))
-
-m3_mae = np.mean(np.abs(m3_errors))
-naive_mae = np.mean(np.abs(naive_errors))
-
-m3_bias = np.mean(m3_errors)
-naive_bias = np.mean(naive_errors)
-
-verification = pd.DataFrame([
-    {
-        "Model": "M3 Rolling 60",
-        "RMSE_pp": m3_rmse,
-        "MAE_pp": m3_mae,
-        "Mean_Error_pp": m3_bias,
-    },
-    {
-        "Model": "Naive",
-        "RMSE_pp": naive_rmse,
-        "MAE_pp": naive_mae,
-        "Mean_Error_pp": naive_bias,
-    },
-])
-
-print_table(verification)
-
-rmse_difference_pct = (
-    (m3_rmse / naive_rmse - 1) * 100
-    if naive_rmse > 0 else np.nan
-)
-
-print("\nInterpretation:")
-
-if m3_rmse < naive_rmse:
-    print("M3 has lower RMSE than the naive forecast.")
-elif m3_rmse > naive_rmse:
-    print("The naive forecast has lower RMSE than M3.")
-else:
-    print("M3 and naive have equal RMSE.")
-
 print(
-    f"M3 RMSE relative to naive: "
-    f"{rmse_difference_pct:+.2f}%"
-)
-
-print(
-    "Positive mean error means underprediction; "
-    "negative mean error means overprediction."
+    "\nForecast errors are actual minus predicted "
+    "yields, measured in percentage points."
 )
 
 
@@ -852,70 +970,160 @@ print_table(
     diagnostics_df[diagnostic_columns]
 )
 
-# Detailed diagnostics specifically for M3 Rolling 60
-m3_diagnostics = diagnostics_df[
-    (diagnostics_df["model"] == FOCUS_MODEL)
-    & (diagnostics_df["window"] == FOCUS_WINDOW)
-    & (diagnostics_df["snapshot"] == "Last")
-]
+# Detailed diagnostics for M3 Expanding and Rolling 60.
+for window_name in ["Expanding", "Rolling_60"]:
 
-if not m3_diagnostics.empty:
-    print_diagnostic_interpretation(
-        m3_diagnostics.iloc[0]
-    )
+    selected_diagnostics = diagnostics_df[
+        (diagnostics_df["model"] == FOCUS_MODEL)
+        & (diagnostics_df["window"] == window_name)
+        & (diagnostics_df["snapshot"] == "Last")
+    ]
+
+    if not selected_diagnostics.empty:
+        print_diagnostic_interpretation(
+            selected_diagnostics.iloc[0]
+        )
 
 
 # ============================================================
-# 17. PLOT M3 AGAINST ACTUAL YIELDS
+# 17. PLOT ACTUAL, EXPANDING, ROLLING, AND NAIVE
 # ============================================================
 
-print_section("10. PLOTTING M3 ROLLING FORECASTS")
+print_section("10. PLOTTING M3 FORECAST COMPARISON")
 
-plot_data = comparison.copy()
+# Use full 2015-2025 evaluation period.
+plot_data = m3_full.copy()
+
 plot_data.index = plot_data.index.to_timestamp()
 
-plt.figure(figsize=(13, 6))
+fig, ax = plt.subplots(figsize=(15, 7))
 
-plt.plot(
+ax.plot(
     plot_data.index,
     plot_data["Actual_Yield"],
     label="Actual Greek 10Y Yield",
-    linewidth=2,
+    linewidth=2.5,
+    color="black",
 )
 
-plt.plot(
+ax.plot(
     plot_data.index,
-    plot_data["M3_Predicted_Yield"],
-    label="M3 Rolling 60-Month OLS",
+    plot_data["M3_Expanding"],
+    label="M3 Expanding Window",
+    linewidth=1.6,
     linestyle="--",
+    color="tab:green",
 )
 
-plt.plot(
+ax.plot(
     plot_data.index,
-    plot_data["Naive_Predicted_Yield"],
-    label="Naive Benchmark",
+    plot_data["M3_Rolling_60"],
+    label="M3 Rolling 60-Month Window",
+    linewidth=1.6,
+    linestyle="-.",
+    color="tab:orange",
+)
+
+# ax.plot(
+#     plot_data.index,
+#     plot_data["Naive_Forecast"],
+#     label="Naive Benchmark",
+#     linewidth=1.3,
+#     linestyle=":",
+#     color="tab:green",
+# )
+
+# Mark beginning of the final evaluation period.
+test_boundary = TEST_START.to_timestamp()
+
+ax.axvline(
+    test_boundary,
+    linestyle="--",
+    linewidth=1.2,
+    color="tab:red",
+    alpha=0.75,
+    label="Final Evaluation Begins (2021)",
+)
+
+ax.set_title(
+    "Greek 10-Year Government Bond Yield\n"
+    "M3 Expanding vs Rolling 60-Month Forecasts",
+    fontsize=14,
+)
+
+ax.set_xlabel("Forecast Month")
+ax.set_ylabel("Greek 10-Year Yield (%)")
+
+ax.grid(alpha=0.25)
+ax.legend(loc="best")
+
+plt.tight_layout()
+plt.show()
+
+
+# ============================================================
+# 18. OPTIONAL ERROR COMPARISON PLOT
+# ============================================================
+
+print_section("11. PLOTTING M3 FORECAST ERRORS")
+
+error_data = m3_full.copy()
+
+error_data.index = error_data.index.to_timestamp()
+
+fig, ax = plt.subplots(figsize=(15, 5))
+
+ax.plot(
+    error_data.index,
+    error_data["Expanding_Error_pp"],
+    label="M3 Expanding Forecast Error",
+    linewidth=1.4,
+    color="tab:blue",
+)
+
+ax.plot(
+    error_data.index,
+    error_data["Rolling_Error_pp"],
+    label="M3 Rolling 60 Forecast Error",
+    linewidth=1.4,
+    color="tab:orange",
+)
+
+ax.axhline(
+    0,
+    color="black",
+    linewidth=1,
     linestyle=":",
 )
 
-plt.title(
-    "Greek 10-Year Government Bond Yield\n"
-    "M3 Rolling 60-Month Pseudo-Out-of-Sample Forecast"
+ax.axvline(
+    TEST_START.to_timestamp(),
+    linestyle="--",
+    color="tab:red",
+    alpha=0.75,
+    label="Final Evaluation Begins",
 )
 
-plt.xlabel("Forecast Month")
-plt.ylabel("Government Bond Yield (%)")
+ax.set_title(
+    "Greek 10-Year Yield Forecast Errors\n"
+    "M3 Expanding vs Rolling 60-Month Windows",
+)
 
-plt.legend()
-plt.grid(alpha=0.25)
+ax.set_xlabel("Forecast Month")
+ax.set_ylabel("Forecast Error (percentage points)")
+
+ax.grid(alpha=0.25)
+ax.legend()
+
 plt.tight_layout()
-
 plt.show()
+
 
 # ============================================================
 # 19. FINAL SUMMARY
 # ============================================================
 
-print_section("11. FINAL FORECASTING SUMMARY")
+print_section("12. FINAL FORECASTING SUMMARY")
 
 print("Forecast evaluation completed.")
 
@@ -924,32 +1132,356 @@ print("Best overall on validation :", best_overall)
 print("Best OLS on validation     :", best_ols)
 print("Best rolling OLS           :", best_rolling)
 
-print("\nM3 ROLLING 60 — FINAL TEST")
-print(f"M3 RMSE     : {m3_rmse:.4f} pp")
-print(f"M3 MAE      : {m3_mae:.4f} pp")
-print(f"Naive RMSE  : {naive_rmse:.4f} pp")
-print(f"Naive MAE   : {naive_mae:.4f} pp")
+print("\nM3 — FINAL PERIOD ACCURACY")
 
-print("\nOUTPUT LOCATION")
-print(OUTPUT_DIR)
+print_table(m3_final_accuracy)
 
-print("\nIMPORTANT INTERPRETATION")
+print("\nM3 — FULL PERIOD ACCURACY")
+
+print_table(m3_full_accuracy)
+
+print("\nFINAL INTERPRETATION")
+
+final_best = m3_final_accuracy.iloc[0]
+
 print(
-    "M1/M2 forecast yield levels; "
-    "M3/M4 forecast yield changes."
+    f"Lowest final-period RMSE among M3 expanding, "
+    f"M3 rolling 60 and naive: {final_best['Model']}"
 )
+
 print(
-    "All forecast accuracy comparisons use yield levels."
+    "Model rankings are based on observed forecast "
+    "errors, not in-sample R-squared."
 )
+
 print(
-    "A low RMSE is evidence of forecasting accuracy, "
-    "not proof of correct economic specification."
+    "M3 predicts monthly yield changes, which are "
+    "added to the previous observed yield."
 )
+
 print(
-    "This is a pseudo-out-of-sample evaluation "
-    "using historical data, not vintage real-time data."
+    "The pseudo-out-of-sample evaluation uses "
+    "historical data rather than real-time vintages."
 )
+
 print(
     "The final-period data have previously been examined, "
-    "so this is not a completely untouched holdout."
+    "so the results are not an untouched holdout."
+)
+
+print("\nNo files or images were saved locally.")
+
+# ============================================================
+# DIAGNOSE M3 EXPANDING PHASE LAG
+# Actual vs predicted monthly yield changes
+# ============================================================
+
+print_section("M3 EXPANDING — PHASE LAG DIAGNOSTIC")
+
+phase_data = m3_full.copy()
+
+# Actual monthly yield change:
+# Actual current yield minus previous observed yield
+phase_data["Actual_Change"] = (
+    phase_data["Actual_Yield"]
+    - phase_data["Naive_Forecast"]
+)
+
+# Predicted yield change:
+# Expanding forecast minus previous observed yield
+phase_data["Predicted_Change"] = (
+    phase_data["M3_Expanding"]
+    - phase_data["Naive_Forecast"]
+)
+
+# Forecast errors in yield changes
+phase_data["Change_Error"] = (
+    phase_data["Actual_Change"]
+    - phase_data["Predicted_Change"]
+)
+
+print("\nMonthly yield-change forecasting accuracy")
+
+change_rmse = np.sqrt(
+    np.mean(phase_data["Change_Error"] ** 2)
+)
+
+change_mae = np.mean(
+    np.abs(phase_data["Change_Error"])
+)
+
+print(f"RMSE: {change_rmse:.4f} pp")
+print(f"MAE : {change_mae:.4f} pp")
+
+print("\nActual vs predicted monthly changes:")
+print(
+    phase_data[
+        ["Actual_Change", "Predicted_Change"]
+    ].tail(12).round(4).to_string()
+)
+
+# Plot
+plot_changes = phase_data.copy()
+plot_changes.index = plot_changes.index.to_timestamp()
+
+plt.figure(figsize=(14, 6))
+
+plt.plot(
+    plot_changes.index,
+    plot_changes["Actual_Change"],
+    label="Actual Monthly Yield Change",
+    linewidth=1.8,
+)
+
+plt.plot(
+    plot_changes.index,
+    plot_changes["Predicted_Change"],
+    label="M3 Expanding Predicted Change",
+    linestyle="--",
+    linewidth=1.8,
+)
+
+plt.axhline(
+    0,
+    color="black",
+    linestyle=":",
+    linewidth=1,
+)
+
+plt.title(
+    "M3 Expanding: Actual vs Predicted Monthly "
+    "Greek Yield Changes"
+)
+
+plt.xlabel("Month")
+plt.ylabel("Yield Change (percentage points)")
+
+plt.legend()
+plt.grid(alpha=0.25)
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# LEAD-LAG CORRELATION ANALYSIS
+# ============================================================
+
+print_section("M3 EXPANDING — LEAD-LAG CORRELATIONS")
+
+actual_changes = phase_data["Actual_Change"]
+predicted_changes = phase_data["Predicted_Change"]
+
+lag_results = []
+
+for lag in range(-6, 7):
+
+    correlation = (
+        predicted_changes.corr(
+            actual_changes.shift(-lag)
+        )
+    )
+
+    lag_results.append({
+        "Lag_Months": lag,
+        "Correlation": correlation,
+    })
+
+lag_df = pd.DataFrame(lag_results)
+
+print(lag_df.round(4).to_string(index=False))
+
+valid_lags = lag_df.dropna(subset=["Correlation"])
+
+if not valid_lags.empty:
+
+    best_row = valid_lags.loc[
+        valid_lags["Correlation"].idxmax()
+    ]
+
+    print("\nHighest sample correlation:")
+
+    print(
+        f"Lag: {int(best_row['Lag_Months'])} months"
+    )
+
+    print(
+        f"Correlation: {best_row['Correlation']:.4f}"
+    )
+
+# ============================================================
+# M3 EXPANDING — DIRECTIONAL ACCURACY
+# ============================================================
+
+print_section("M3 EXPANDING — DIRECTIONAL FORECAST ACCURACY")
+
+direction_data = phase_data[
+    ["Actual_Change", "Predicted_Change"]
+].dropna().copy()
+
+# Compare positive and negative changes.
+# Exclude zero actual changes from directional scoring.
+direction_data = direction_data[
+    direction_data["Actual_Change"] != 0
+]
+
+actual_direction = np.sign(
+    direction_data["Actual_Change"]
+)
+
+predicted_direction = np.sign(
+    direction_data["Predicted_Change"]
+)
+
+correct_direction = (
+    actual_direction == predicted_direction
+)
+
+direction_accuracy = (
+    correct_direction.mean() * 100
+)
+
+print("Observations:", len(direction_data))
+
+print(
+    f"Correct directional forecasts: "
+    f"{correct_direction.sum()}"
+)
+
+print(
+    f"Directional accuracy: "
+    f"{direction_accuracy:.2f}%"
+)
+
+# Positive vs negative direction counts
+print("\nActual direction distribution:")
+
+print(
+    actual_direction.value_counts()
+)
+
+print("\nPredicted direction distribution:")
+
+print(
+    predicted_direction.value_counts()
+)
+
+# ============================================================
+# M3 EXPANDING — FORECAST MAGNITUDE DIAGNOSTIC
+# ============================================================
+
+print_section("M3 EXPANDING — FORECAST MAGNITUDE DIAGNOSTIC")
+
+actual = phase_data["Actual_Change"]
+predicted = phase_data["Predicted_Change"]
+
+print("\nActual monthly yield changes:")
+print(f"Mean     : {actual.mean():+.4f} pp")
+print(f"Std dev  : {actual.std():.4f} pp")
+print(f"Mean abs : {actual.abs().mean():.4f} pp")
+
+print("\nPredicted monthly yield changes:")
+print(f"Mean     : {predicted.mean():+.4f} pp")
+print(f"Std dev  : {predicted.std():.4f} pp")
+print(f"Mean abs : {predicted.abs().mean():.4f} pp")
+
+print("\nForecast variability ratio:")
+print(
+    f"{predicted.std() / actual.std():.4f}"
+)
+
+# Compare errors during large and small yield movements
+diagnostic = phase_data[
+    ["Actual_Change", "Predicted_Change"]
+].dropna().copy()
+
+diagnostic["Absolute_Actual_Change"] = (
+    diagnostic["Actual_Change"].abs()
+)
+
+diagnostic["Absolute_Forecast_Error"] = (
+    diagnostic["Actual_Change"]
+    - diagnostic["Predicted_Change"]
+).abs()
+
+threshold = diagnostic[
+    "Absolute_Actual_Change"
+].median()
+
+diagnostic["Movement_Size"] = np.where(
+    diagnostic["Absolute_Actual_Change"] > threshold,
+    "Large movement",
+    "Small movement",
+)
+
+summary = diagnostic.groupby(
+    "Movement_Size"
+).agg(
+    N=("Absolute_Forecast_Error", "size"),
+    MAE_pp=("Absolute_Forecast_Error", "mean"),
+    Mean_Actual_Movement=(
+        "Absolute_Actual_Change", "mean"
+    ),
+)
+
+print("\nForecast errors by movement size:")
+print(summary.round(4).to_string())
+
+# ============================================================
+# M3 VS NAIVE — PERFORMANCE BY MOVEMENT SIZE
+# ============================================================
+
+print_section("M3 VS NAIVE — LARGE AND SMALL MOVEMENTS")
+
+# Naive predicts zero monthly yield change.
+diagnostic["Naive_Absolute_Error"] = (
+    diagnostic["Actual_Change"].abs()
+)
+
+diagnostic["M3_Squared_Error"] = (
+    diagnostic["Actual_Change"]
+    - diagnostic["Predicted_Change"]
+) ** 2
+
+diagnostic["Naive_Squared_Error"] = (
+    diagnostic["Actual_Change"] ** 2
+)
+
+results = []
+
+for category, group in diagnostic.groupby("Movement_Size"):
+
+    m3_rmse = np.sqrt(
+        group["M3_Squared_Error"].mean()
+    )
+
+    naive_rmse = np.sqrt(
+        group["Naive_Squared_Error"].mean()
+    )
+
+    results.append({
+        "Movement": category,
+        "N": len(group),
+        "M3_RMSE": m3_rmse,
+        "Naive_RMSE": naive_rmse,
+        "M3_MAE": group[
+            "Absolute_Forecast_Error"
+        ].mean(),
+        "Naive_MAE": group[
+            "Naive_Absolute_Error"
+        ].mean(),
+    })
+
+movement_results = pd.DataFrame(results)
+
+movement_results["RMSE_Difference"] = (
+    movement_results["M3_RMSE"]
+    - movement_results["Naive_RMSE"]
+)
+
+print(
+    movement_results.round(4).to_string(index=False)
+)
+
+print(
+    "\nPositive RMSE difference means M3 performs "
+    "worse than the naive benchmark."
 )
