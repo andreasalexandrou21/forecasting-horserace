@@ -11,7 +11,7 @@ Steps:
 2. Build the target and the candidate regressors
 3. ADF test on each candidate
 4. Try every candidate set: in-sample diagnostics + validation forecasts
-5. Keep the sets that pass BG and VIF, rank by validation RMSE vs naive
+5. Keep the sets that pass BG, VIF and ADF, rank by validation RMSE vs naive
 6. Full diagnostics of the winner
 7. Robustness checks of the winner
 """
@@ -198,12 +198,20 @@ for ar in AR_OPTIONS:
 table = pd.DataFrame(rows)
 
 # Step 5: Filter and rank ------------------------------------------------
-table["passes"] = (table["BG4_p"] > 0.05) & (table["max_VIF"] < 5)
+# Every regressor must be stationary (ADF p < 0.05): L10, test before regressing
+nonstationary = adf.index[adf["ADF p-value"] >= 0.05]
+table["stationary"] = table["regressors"].apply(
+    lambda s: not set(s.split(" + ")) & set(nonstationary)
+)
+table["passes"] = (table["BG4_p"] > 0.05) & (table["max_VIF"] < 5) & table["stationary"]
 table = table.sort_values(
     ["passes", "val_RMSE_ratio", "BIC"], ascending=[False, True, True]
 )
 table.to_csv(OUT / "all_candidate_sets.csv", index=False, float_format="%.4f")
-print(f"\n{len(table)} sets tried, {table['passes'].sum()} pass BG(4) and VIF")
+print(
+    f"\n{len(table)} sets tried, {table['passes'].sum()} pass BG(4), VIF"
+    f" and ADF (dropped as non-stationary: {list(nonstationary)})"
+)
 show = ["regressors", "adj_R2", "BIC", "BG4_p", "BG12_p", "max_VIF", "val_RMSE_ratio"]
 print(table[table["passes"]][show].head(10).round(3).to_string(index=False))
 
