@@ -242,12 +242,24 @@ PSI_MODELS = [
     ("P6 dy(t) + averaging gaps, PSI break removed",
      ["dy_lag1", "gap_bund", "gap_sovciss"], {}),
 ]
+# Stress-dependent momentum: dy(t) times the Greek sovereign stress index,
+# centred at the index midpoint 0.5 (a fixed number, not estimated) to limit VIF.
+# Rationale: in stress, forced selling and slow information flow make moves persist.
+# The stress index is lagged one month (average of month t-1): the ECB's release
+# timing for past daily SovCISS values is not documented, so we stay on the safe side.
+# (With the month-t average instead: adj R2 0.239, validation ratio 1.050.)
+Xc["dy_x_stress"] = Xc["dy_lag1"] * (day_avg["gr_sovciss_d"].shift(1) - 0.5)
+E["dy_x_stress"] = Xc["dy_x_stress"]
+adf["dy_x_stress"] = adfuller(E["dy_x_stress"].dropna(), autolag="AIC")[1]
+PSI_MODELS.append(("P7 P2 + stress-dependent momentum, PSI break removed",
+                   ["dy_lag1", "dy_x_stress", "d_ecb", "d_portugal"], {}))
 psi_table = pd.DataFrame([evaluate(n, c, **kw) for n, c, kw in PSI_MODELS])
 psi_table.to_csv(OUT / "candidates_psi_break.csv", index=False, float_format="%.4f")
 print("\nPSI break removed:\n", psi_table[show].round(3).to_string(index=False))
 
-# Recommended model: P2, full output with HAC standard errors
-best = ["dy_lag1", "d_ecb", "d_portugal"]
+# Recommended model: P7 (lowest BIC among the sets passing BG(4), VIF and ADF),
+# full output with HAC standard errors
+best = ["dy_lag1", "dy_x_stress", "d_ecb", "d_portugal"]
 d = E[["target"] + best].dropna()
 res_hac = sm.OLS(d["target"], sm.add_constant(d[best])).fit(
     cov_type="HAC", cov_kwds={"maxlags": 12})
@@ -268,7 +280,8 @@ sub.to_csv(OUT / "recommended_subperiods.csv", float_format="%.4f")
 # Step 9: h = 3, direct forecasts (target y(t+3) - y(t), train on targets known at t)
 h3 = {}
 for name, cols, dyser in [("A0 baseline", AR + ["d_bund", "d_ecb"], y.diff()),
-                          ("P2 recommended, PSI break removed", best, dy_clean)]:
+                          ("P2, PSI break removed", ["dy_lag1", "d_ecb", "d_portugal"], dy_clean),
+                          ("P7 recommended, PSI break removed", best, dy_clean)]:
     t3 = dyser.shift(-1) + dyser.shift(-2) + dyser.shift(-3)  # NaN if it spans the break
     base = Xc if dyser is dy_clean else X
     d3 = pd.concat([t3.rename("target"), base[cols]], axis=1).dropna()

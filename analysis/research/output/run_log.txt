@@ -1,0 +1,100 @@
+estimation window ends 2020-04, last origin 2020-03
+
+ADF p-values (H0 unit root):
+ target         0.0000
+dy_lag1        0.0000
+dy_lag2        0.0000
+d_bund         0.0000
+d_ecb          0.0001
+d_italy        0.0000
+d_spain        0.0000
+d_portugal     0.0000
+d_ireland      0.0001
+spread_bund    0.2260
+d_esi          0.0000
+d_sovciss      0.0000
+gap_bund       0.0000
+gap_sovciss    0.0000
+gap_ea_all     0.0000
+
+                                              model   N    R2  adj_R2     BIC  BG4_p  BG12_p  max_VIF  max_ADF_p  val_RMSE_ratio  DM_p
+                             A0 baseline (current) 229 0.060   0.043 723.568  0.077   0.154    1.020      0.000           1.086 0.030
+           A1 averaging gaps: Bund + Greek SovCISS 229 0.068   0.052 721.498  0.049   0.086    1.045      0.000           1.101 0.122
+                        A2 averaging gaps + d_bund 229 0.074   0.053 725.643  0.022   0.047    1.166      0.000           1.156 0.032
+A3 averaging gap: EA all-bond curve (from 2004-09) 187 0.068   0.048 630.397  0.003   0.037    1.161      0.000           1.210 0.008
+                     B1 periphery: Bund + Portugal 229 0.148   0.133 701.001  0.213   0.061    1.249      0.000           1.240 0.008
+          B2 periphery: Italy + Portugal + Ireland 229 0.156   0.137 704.411  0.803   0.447    1.818      0.000           1.346 0.001
+             B3 periphery: Bund + Italy + Portugal 229 0.179   0.161 697.910  0.031   0.016    1.630      0.000           1.406 0.000
+                            B4 baseline + Portugal 229 0.150   0.130 706.045  0.235   0.069    1.249      0.000           1.237 0.010
+             C1 baseline + spread level (ECM-type) 229 0.071   0.050 726.241  0.050   0.136    1.025      0.226           1.081 0.054
+                             C2 sentiment + stress 229 0.063   0.046 722.791  0.012   0.060    1.069      0.000           1.093 0.076
+                           C3 baseline + sentiment 229 0.063   0.042 728.327  0.082   0.183    1.046      0.000           1.113 0.064
+                     D1 baseline, post-2012 sample  87 0.073   0.027 188.697  0.512   0.537    1.118      0.000           0.950 0.620
+              D2 Bund + Portugal, post-2012 sample  87 0.098   0.054 186.327  0.803   0.285    1.810      0.000           1.060 0.575
+
+Averaging effect, Bund:
+ R2, dBund(t+1) on gap_bund(t)        0.390
+gap coefficient (theory: about 1)    0.940
+R2, dBund(t+1) on dBund(t) only      0.081
+validation RMSE ratio vs naive       0.791
+DM p vs naive                        0.045
+
+Contemporaneous (conditional) R2 = 0.142, adj 0.130
+
+Validation RMSE ratio by window length:
+                        24     36     60    120  expanding
+A0 baseline         1.082  1.131  1.129  1.111      1.086
+B1 Bund + Portugal  0.980  1.135  1.280  1.256      1.240
+
+PSI break removed:
+                                                                 model   N    R2  adj_R2     BIC  BG4_p  BG12_p  max_VIF  max_ADF_p  val_RMSE_ratio  DM_p
+                            P0 baseline regressors, PSI break removed 226 0.202   0.187 538.970  0.000   0.000    1.227        0.0           1.026 0.736
+P1 dy(t) only, PSI break removed (not allowed: no economic regressor) 227 0.197   0.194 525.289  0.001   0.000    1.000        0.0           1.026 0.730
+                         P2 dy(t) + ECB + Portugal, PSI break removed 227 0.204   0.193 534.173  0.164   0.000    1.344        0.0           1.031 0.683
+                       P3 dy lags + ECB + Portugal, PSI break removed 226 0.206   0.191 537.834  0.132   0.000    1.632        0.0           1.027 0.722
+                      P4 dy lags + Bund + Portugal, PSI break removed 226 0.202   0.188 538.768  0.354   0.000    1.749        0.0           1.042 0.600
+              P5 dy lags + Bund + Spain + Portugal, PSI break removed 226 0.216   0.198 540.287  0.560   0.000    1.910        0.0           1.025 0.754
+                         P6 dy(t) + averaging gaps, PSI break removed 227 0.208   0.197 533.117  0.008   0.000    1.073        0.0           1.057 0.470
+                 P7 P2 + stress-dependent momentum, PSI break removed 227 0.236   0.222 530.332  0.084   0.001    3.345        0.0           1.038 0.551
+                            OLS Regression Results                            
+==============================================================================
+Dep. Variable:                 target   R-squared:                       0.236
+Model:                            OLS   Adj. R-squared:                  0.222
+Method:                 Least Squares   F-statistic:                     22.86
+Date:                Tue, 01 Dec 2026   Prob (F-statistic):           7.82e-16
+Time:                        23:58:17   Log-Likelihood:                -251.60
+No. Observations:                 227   AIC:                             513.2
+Df Residuals:                     222   BIC:                             530.3
+Df Model:                           4                                         
+Covariance Type:                  HAC                                         
+===============================================================================
+                  coef    std err          z      P>|z|      [0.025      0.975]
+-------------------------------------------------------------------------------
+const          -0.0122      0.052     -0.235      0.814      -0.114       0.089
+dy_lag1         0.1460      0.106      1.383      0.167      -0.061       0.353
+dy_x_stress     0.7691      0.264      2.916      0.004       0.252       1.286
+d_ecb          -0.4024      0.330     -1.219      0.223      -1.049       0.245
+d_portugal      0.3185      0.315      1.012      0.311      -0.298       0.935
+==============================================================================
+Omnibus:                       40.417   Durbin-Watson:                   1.941
+Prob(Omnibus):                  0.000   Jarque-Bera (JB):              376.301
+Skew:                          -0.200   Prob(JB):                     1.94e-82
+Kurtosis:                       9.295   Cond. No.                         8.81
+==============================================================================
+
+Notes:
+[1] Standard Errors are heteroscedasticity and autocorrelation robust (HAC) using 12 lags and without small sample correction
+
+Recommended model by sub-period:
+                       N     R2  b_const  b_dy_lag1  b_dy_x_stress  b_d_ecb  b_d_portugal
+2001-01..2009-12  107.0  0.228   -0.004      1.634          1.736   -0.030        -0.677
+2010-01..2012-12   33.0  0.397    0.048      0.015          1.108   -2.922         0.700
+2013-01..2020-03   87.0  0.080   -0.154      0.186         -0.493   -8.103        -0.364
+
+h = 3 (direct):
+                                       R2  val_RMSE_ratio
+A0 baseline                        0.010           1.024
+P2, PSI break removed              0.113           1.081
+P7 recommended, PSI break removed  0.122           1.101
+
+Outputs in /home/user/forecasting-horserace/analysis/research/output

@@ -1,3 +1,4 @@
 ,R2,val_RMSE_ratio
 A0 baseline,0.0098,1.0236
-"P2 recommended, PSI break removed",0.1129,1.0807
+"P2, PSI break removed",0.1129,1.0807
+"P7 recommended, PSI break removed",0.1217,1.1011

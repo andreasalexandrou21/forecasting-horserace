@@ -6,3 +6,4 @@ model,regressors,sample,N,R2,adj_R2,BIC,BG4_p,BG12_p,max_VIF,max_ADF_p,n_val,val
 "P4 dy lags + Bund + Portugal, PSI break removed",dy_lag1 + dy_lag2 + d_bund + d_portugal,2001-03..2020-03,226,0.2024,0.1880,538.7681,0.3541,0.0003,1.7487,0.0000,64,1.0418,0.5247,0.5998,
 "P5 dy lags + Bund + Spain + Portugal, PSI break removed",dy_lag1 + dy_lag2 + d_bund + d_spain + d_portugal,2001-03..2020-03,226,0.2161,0.1983,540.2866,0.5602,0.0004,1.9095,0.0000,64,1.0250,0.3139,0.7536,
 "P6 dy(t) + averaging gaps, PSI break removed",dy_lag1 + gap_bund + gap_sovciss,2001-02..2020-03,227,0.2077,0.1971,533.1166,0.0081,0.0005,1.0731,0.0000,64,1.0568,0.7230,0.4697,
+"P7 P2 + stress-dependent momentum, PSI break removed",dy_lag1 + dy_x_stress + d_ecb + d_portugal,2001-02..2020-03,227,0.2359,0.2221,530.3319,0.0842,0.0005,3.3447,0.0001,64,1.0383,0.5966,0.5507,
