@@ -1,0 +1,6 @@
+,RMSE ratio vs naive
+"baseline (expanding, val 2015-01..)",1.0686
+validation from 2013-01,1.0610
+rolling 120 months,1.0939
+with 2012 PSI dummies,1.1055
+h = 3 (direct),1.0292

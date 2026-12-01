@@ -12,3 +12,12 @@
 | gr_unemployment_pct | LRHUTTTTGRM156S | Greece unemployment rate, %, seasonally adjusted |
 
 Known gaps:  `gr10y_yield_pct` 2015-07 missing; `gr_unemployment_pct` 2026-10 not yet published.
+
+`ols_candidates.csv`: extra OLS candidate regressors, downloaded from FRED on 2026-12-01 by `analysis/ols_selection.py` (it re-downloads only if the file is missing). Daily series averaged to monthly.
+
+| Column | FRED ID | Description |
+|---|---|---|
+| it10y_yield_pct | IRLTLT01ITM156N | Italy 10Y government bond yield, % |
+| baa_spread_pct | BAA10YM | Moody's Baa corporate yield minus US 10Y Treasury, % |
+| vix | VIXCLS | CBOE VIX, monthly average of daily closes |
+| ecb_dfr_pct | ECBDFR | ECB deposit facility rate, %, monthly average |
