@@ -1,7 +1,8 @@
-
 import pandas as pd
 from statsmodels.tsa.stattools import adfuller
 from statsmodels.tsa.stattools import kpss
+from scipy.stats import f
+import statsmodels.formula.api as smf
 
 def load_data(file_path):
     """
@@ -31,7 +32,67 @@ def load_data(file_path):
     return df
 
 
-def create_lags(df, max_lag=4, difference_orders=None):
+from scipy.stats import f
+import statsmodels.formula.api as smf
+import pandas as pd
+
+
+def chow_test(df, formula, break_date):
+    """
+    Classical Chow test for a prespecified break date.
+
+    break_date marks the first month of the second regime.
+    """
+
+    break_date = pd.Period(break_date, freq="M")
+
+    before = df.loc[df.index < break_date]
+    after = df.loc[df.index >= break_date]
+
+    pooled = smf.ols(formula, data=df).fit()
+    model_before = smf.ols(formula, data=before).fit()
+    model_after = smf.ols(formula, data=after).fit()
+
+    # Number of estimated parameters including intercept
+    k = len(pooled.params)
+
+    n1 = int(model_before.nobs)
+    n2 = int(model_after.nobs)
+
+    if n1 <= k or n2 <= k:
+        raise ValueError(
+            "Insufficient observations on one side of the break."
+        )
+
+    rss_pooled = sum(pooled.resid ** 2)
+    rss_before = sum(model_before.resid ** 2)
+    rss_after = sum(model_after.resid ** 2)
+
+    numerator = (
+        rss_pooled - rss_before - rss_after
+    ) / k
+
+    denominator = (
+        rss_before + rss_after
+    ) / (n1 + n2 - 2 * k)
+
+    f_stat = numerator / denominator
+
+    p_value = f.sf(
+        f_stat,
+        k,
+        n1 + n2 - 2 * k
+    )
+
+    return {
+        "break_date": str(break_date),
+        "F_statistic": f_stat,
+        "p_value": p_value,
+        "n_before": n1,
+        "n_after": n2
+    }
+
+def create_lags(df, max_lag=6, difference_orders=None):
     """
     Transform predictors using specified difference orders
     and generate lags 1 through max_lag.
@@ -179,3 +240,75 @@ def kpss_test(df, variable):
     else:
         print("Fail to reject H0: Stationarity not rejected.")
     return result
+
+def compare_restricted_unrestricted(df, target, features):
+    """
+    Compare restricted and unrestricted OLS models.
+
+    Restricted: excludes unemployment.
+    Unrestricted: includes unemployment.
+
+    Both models use identical observations.
+    """
+
+    # 1. Identify unemployment variables
+    unemployment_features = [
+        feature for feature in features
+        if feature.startswith("unemployment_lag")
+    ]
+
+    # 2. Identify the remaining predictors
+    restricted_features = [
+        feature for feature in features
+        if feature not in unemployment_features
+    ]
+
+    if not unemployment_features:
+        raise ValueError(
+            "No unemployment variables found in features."
+        )
+
+    # 3. Use identical observations for both models
+    sample = df.dropna(
+        subset=[target, *features]
+    )
+
+    # 4. Construct regression formulas
+    restricted_formula = (
+        target + " ~ " + " + ".join(restricted_features)
+    )
+
+    unrestricted_formula = (
+        target + " ~ " + " + ".join(features)
+    )
+
+    # 5. Estimate both models
+    restricted_model = smf.ols(
+        restricted_formula,
+        data=sample
+    ).fit()
+
+    unrestricted_model = smf.ols(
+        unrestricted_formula,
+        data=sample
+    ).fit()
+
+    # 6. Classical partial F-test
+    f_stat, p_value, df_diff = (
+        unrestricted_model.compare_f_test(
+            restricted_model
+        )
+    )
+
+    return {
+        "restricted_model": restricted_model,
+        "unrestricted_model": unrestricted_model,
+        "F_statistic": f_stat,
+        "p_value": p_value,
+        "number_restrictions": df_diff,
+        "restricted_features": restricted_features,
+        "unemployment_features": unemployment_features,
+        "n_observations": len(sample),
+        "Unrestricted_BIC": unrestricted_model.bic,
+        "Restricted_BIC": restricted_model.bic
+    }
