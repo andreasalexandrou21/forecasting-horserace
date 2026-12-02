@@ -56,13 +56,43 @@ P1 dy(t) only, PSI break removed (not allowed: no economic regressor) 227 0.197 
               P5 dy lags + Bund + Spain + Portugal, PSI break removed 226 0.216   0.198 540.287  0.560   0.000    1.910        0.0           1.025 0.754
                          P6 dy(t) + averaging gaps, PSI break removed 227 0.208   0.197 533.117  0.008   0.000    1.073        0.0           1.057 0.470
                  P7 P2 + stress-dependent momentum, PSI break removed 227 0.236   0.222 530.332  0.084   0.001    3.345        0.0           1.038 0.551
-                            OLS Regression Results                            
+
+P2:                             OLS Regression Results                            
+==============================================================================
+Dep. Variable:                 target   R-squared:                       0.204
+Model:                            OLS   Adj. R-squared:                  0.193
+Method:                 Least Squares   F-statistic:                     13.86
+Date:                Tue, 01 Dec 2026   Prob (F-statistic):           2.56e-08
+Time:                        23:59:22   Log-Likelihood:                -256.24
+No. Observations:                 227   AIC:                             520.5
+Df Residuals:                     223   BIC:                             534.2
+Df Model:                           3                                         
+Covariance Type:                  HAC                                         
+==============================================================================
+                 coef    std err          z      P>|z|      [0.025      0.975]
+------------------------------------------------------------------------------
+const         -0.0121      0.048     -0.251      0.802      -0.106       0.082
+dy_lag1        0.3851      0.068      5.669      0.000       0.252       0.518
+d_ecb         -0.4287      0.377     -1.136      0.256      -1.168       0.311
+d_portugal     0.1715      0.269      0.637      0.524      -0.356       0.699
+==============================================================================
+Omnibus:                       40.981   Durbin-Watson:                   2.013
+Prob(Omnibus):                  0.000   Jarque-Bera (JB):              436.298
+Skew:                          -0.037   Prob(JB):                     1.82e-95
+Kurtosis:                       9.791   Cond. No.                         8.81
+==============================================================================
+
+Notes:
+[1] Standard Errors are heteroscedasticity and autocorrelation robust (HAC) using 12 lags and without small sample correction
+P2 calendar-aligned BG(4) p = 0.059, BG(12) p = 0.026
+
+P7:                             OLS Regression Results                            
 ==============================================================================
 Dep. Variable:                 target   R-squared:                       0.236
 Model:                            OLS   Adj. R-squared:                  0.222
 Method:                 Least Squares   F-statistic:                     22.86
 Date:                Tue, 01 Dec 2026   Prob (F-statistic):           7.82e-16
-Time:                        23:58:17   Log-Likelihood:                -251.60
+Time:                        23:59:22   Log-Likelihood:                -251.60
 No. Observations:                 227   AIC:                             513.2
 Df Residuals:                     222   BIC:                             530.3
 Df Model:                           4                                         
@@ -84,17 +114,18 @@ Kurtosis:                       9.295   Cond. No.                         8.81
 
 Notes:
 [1] Standard Errors are heteroscedasticity and autocorrelation robust (HAC) using 12 lags and without small sample correction
+P7 calendar-aligned BG(4) p = 0.016, BG(12) p = 0.014
 
 Recommended model by sub-period:
-                       N     R2  b_const  b_dy_lag1  b_dy_x_stress  b_d_ecb  b_d_portugal
-2001-01..2009-12  107.0  0.228   -0.004      1.634          1.736   -0.030        -0.677
-2010-01..2012-12   33.0  0.397    0.048      0.015          1.108   -2.922         0.700
-2013-01..2020-03   87.0  0.080   -0.154      0.186         -0.493   -8.103        -0.364
+                       N     R2  b_const  b_dy_lag1  b_d_ecb  b_d_portugal
+2001-01..2009-12  107.0  0.225   -0.004      0.916   -0.025        -0.730
+2010-01..2012-12   33.0  0.363   -0.053      0.424   -3.981         0.577
+2013-01..2020-03   87.0  0.068   -0.160      0.121   -8.164        -0.333
 
 h = 3 (direct):
                                        R2  val_RMSE_ratio
 A0 baseline                        0.010           1.024
-P2, PSI break removed              0.113           1.081
-P7 recommended, PSI break removed  0.122           1.101
+P2 recommended, PSI break removed  0.113           1.081
+P7, PSI break removed              0.122           1.101
 
 Outputs in /home/user/forecasting-horserace/analysis/research/output

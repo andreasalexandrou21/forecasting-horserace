@@ -17,6 +17,8 @@ Steps:
 5. The averaging effect, shown on the Bund (where daily data exist)
 6. Reference only: contemporaneous (conditional) regressors
 7. Rolling-window check of the best in-sample model
+8. The 2012 PSI bond exchange as a series break; recommended model
+9. h = 3 check
 """
 
 import sys
@@ -257,15 +259,35 @@ psi_table = pd.DataFrame([evaluate(n, c, **kw) for n, c, kw in PSI_MODELS])
 psi_table.to_csv(OUT / "candidates_psi_break.csv", index=False, float_format="%.4f")
 print("\nPSI break removed:\n", psi_table[show].round(3).to_string(index=False))
 
-# Recommended model: P7 (lowest BIC among the sets passing BG(4), VIF and ADF),
-# full output with HAC standard errors
-best = ["dy_lag1", "dy_x_stress", "d_ecb", "d_portugal"]
+# Recommended model: P2 (passes BG(4) both with the standard test and with
+# residual lags aligned to the calendar across the removed months).
+# Higher-R2 option: P7 (lowest BIC of the sets passing the standard BG(4), but it
+# fails the calendar-aligned BG(4)). Full output with HAC standard errors for both.
+best = ["dy_lag1", "d_ecb", "d_portugal"]
+p7 = ["dy_lag1", "dy_x_stress", "d_ecb", "d_portugal"]
+
+
+def bg_calendar(d, cols, p):
+    """BG with residual lags matched by calendar month (missing lag = 0), HC1 Wald."""
+    res = sm.OLS(d["target"], sm.add_constant(d[cols])).fit()
+    u = res.resid.reindex(pd.date_range(d.index[0], d.index[-1], freq="MS"))
+    lags = pd.concat([u.shift(k).rename(f"u{k}") for k in range(1, p + 1)], axis=1)
+    aux_x = pd.concat([d[cols], lags.loc[d.index].fillna(0)], axis=1)
+    aux = sm.OLS(res.resid, sm.add_constant(aux_x)).fit(cov_type="HC1")
+    return float(aux.wald_test(", ".join(f"u{k} = 0" for k in range(1, p + 1)),
+                               scalar=True).pvalue)
+
+
+for name, cols in [("P2", best), ("P7", p7)]:
+    d = E[["target"] + cols].dropna()
+    res_hac = sm.OLS(d["target"], sm.add_constant(d[cols])).fit(
+        cov_type="HAC", cov_kwds={"maxlags": 12})
+    print(f"\n{name}:", res_hac.summary())
+    print(f"{name} calendar-aligned BG(4) p = {bg_calendar(d, cols, 4):.3f},"
+          f" BG(12) p = {bg_calendar(d, cols, 12):.3f}")
+    pd.DataFrame({"coef": res_hac.params, "HAC_se": res_hac.bse, "HAC_p": res_hac.pvalues}
+                 ).to_csv(OUT / f"{name}_coefficients.csv", float_format="%.4f")
 d = E[["target"] + best].dropna()
-res_hac = sm.OLS(d["target"], sm.add_constant(d[best])).fit(
-    cov_type="HAC", cov_kwds={"maxlags": 12})
-print(res_hac.summary())
-pd.DataFrame({"coef": res_hac.params, "HAC_se": res_hac.bse, "HAC_p": res_hac.pvalues}
-             ).to_csv(OUT / "recommended_coefficients.csv", float_format="%.4f")
 
 # Where does the R2 come from? Same model by sub-period
 sub = {}
@@ -280,8 +302,8 @@ sub.to_csv(OUT / "recommended_subperiods.csv", float_format="%.4f")
 # Step 9: h = 3, direct forecasts (target y(t+3) - y(t), train on targets known at t)
 h3 = {}
 for name, cols, dyser in [("A0 baseline", AR + ["d_bund", "d_ecb"], y.diff()),
-                          ("P2, PSI break removed", ["dy_lag1", "d_ecb", "d_portugal"], dy_clean),
-                          ("P7 recommended, PSI break removed", best, dy_clean)]:
+                          ("P2 recommended, PSI break removed", best, dy_clean),
+                          ("P7, PSI break removed", p7, dy_clean)]:
     t3 = dyser.shift(-1) + dyser.shift(-2) + dyser.shift(-3)  # NaN if it spans the break
     base = Xc if dyser is dy_clean else X
     d3 = pd.concat([t3.rename("target"), base[cols]], axis=1).dropna()
