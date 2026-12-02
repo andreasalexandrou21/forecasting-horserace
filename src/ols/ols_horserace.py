@@ -1485,3 +1485,447 @@ print(
     "\nPositive RMSE difference means M3 performs "
     "worse than the naive benchmark."
 )
+
+# ============================================================
+# 20. M3 EXPANDING — COMPLETE ECONOMETRIC DIAGNOSTICS
+# ============================================================
+
+import statsmodels.api as sm
+
+from scipy.stats import f as f_distribution
+
+from statsmodels.stats.outliers_influence import (
+    variance_inflation_factor,
+)
+
+from statsmodels.stats.diagnostic import (
+    breaks_cusumolsresid,
+    linear_reset,
+)
+
+from statsmodels.tsa.stattools import adfuller, kpss
+
+
+print_section("13. M3 EXPANDING — ECONOMETRIC EVALUATION")
+
+M3_NAME = "M3_Diff_NoUnemp"
+
+m3_config = MODEL_CONFIGS[M3_NAME]
+m3_data = prepared[True]
+
+m3_features = m3_config["features"]
+m3_formula = m3_config["formula"]
+
+# Use the original pre-forecast estimation period.
+# This avoids estimating diagnostics on future test data.
+m3_train = m3_data.loc[
+    TRAIN_START:FIRST_TARGET - 1
+].dropna(
+    subset=m3_config["required_columns"]
+).copy()
+
+print("Model:", M3_NAME)
+print("Estimation period:", m3_train.index.min(),
+      "to", m3_train.index.max())
+print("Observations:", len(m3_train))
+print("Explanatory variables:", m3_features)
+
+print("\nRegression equation:")
+print(m3_formula)
+
+
+# ============================================================
+# 21. ORIGINAL OLS AND HAC-ROBUST ESTIMATION
+# ============================================================
+
+print_section("14. M3 — COEFFICIENTS AND T-STATISTICS")
+
+# Conventional OLS
+m3_ols = smf.ols(
+    m3_formula,
+    data=m3_train,
+).fit()
+
+# Newey-West HAC-robust standard errors
+m3_hac = smf.ols(
+    m3_formula,
+    data=m3_train,
+).fit(
+    cov_type="HAC",
+    cov_kwds={"maxlags": 4},
+)
+
+coefficient_table = pd.DataFrame({
+    "Coefficient": m3_ols.params,
+    "OLS_SE": m3_ols.bse,
+    "OLS_t": m3_ols.tvalues,
+    "OLS_p": m3_ols.pvalues,
+    "HAC_SE": m3_hac.bse,
+    "HAC_z": m3_hac.tvalues,
+    "HAC_p": m3_hac.pvalues,
+})
+
+coefficient_table["HAC_Significant_5pct"] = (
+    coefficient_table["HAC_p"] < 0.05
+)
+
+print("\nOLS versus Newey-West HAC inference:\n")
+print(coefficient_table.round(4).to_string())
+
+print("\nModel goodness of fit:")
+print(f"R-squared          : {m3_ols.rsquared:.4f}")
+print(f"Adjusted R-squared : {m3_ols.rsquared_adj:.4f}")
+print(f"AIC                : {m3_ols.aic:.4f}")
+print(f"BIC                : {m3_ols.bic:.4f}")
+
+print("\nJoint significance of explanatory variables:")
+print(f"Conventional F-statistic: {m3_ols.fvalue:.4f}")
+print(f"Conventional F p-value  : {m3_ols.f_pvalue:.6f}")
+
+# HAC-robust joint test: all slopes equal zero
+joint_restrictions = ", ".join(
+    f"{feature} = 0"
+    for feature in m3_features
+)
+
+joint_hac = m3_hac.wald_test(
+    joint_restrictions,
+    scalar=True,
+)
+
+print(f"HAC Wald statistic      : {float(joint_hac.statistic):.4f}")
+print(f"HAC Wald p-value        : {float(joint_hac.pvalue):.6f}")
+
+print("\nInterpretation:")
+print(
+    "HAC adjusts coefficient uncertainty for "
+    "autocorrelation and heteroskedasticity."
+)
+print(
+    "The OLS coefficients and point forecasts "
+    "do not change."
+)
+print(
+    "HAC_z uses the robust asymptotic normal reference "
+    "distribution rather than the conventional OLS t test."
+)
+
+
+# ============================================================
+# 22. SERIAL CORRELATION AND HETEROSKEDASTICITY
+# ============================================================
+
+print_section("15. M3 — RESIDUAL ASSUMPTION TESTS")
+
+m3_diagnostics = run_diagnostics(m3_ols)
+
+diagnostic_tests = {
+    "Breusch-Godfrey (lag 4)": (
+        "BG_p",
+        "No serial correlation",
+    ),
+    "Ljung-Box (lag 4)": (
+        "LjungBox_p",
+        "No residual autocorrelation",
+    ),
+    "Breusch-Pagan": (
+        "BP_p",
+        "Homoskedasticity",
+    ),
+    "White": (
+        "White_p",
+        "Homoskedasticity",
+    ),
+    "ARCH LM (lag 4)": (
+        "ARCH_p",
+        "No ARCH effects",
+    ),
+    "Jarque-Bera": (
+        "JB_p",
+        "Normally distributed errors",
+    ),
+}
+
+test_records = []
+
+for test_name, (column, null_hypothesis) in diagnostic_tests.items():
+
+    p = m3_diagnostics[column]
+
+    if pd.isna(p):
+        decision = "Unavailable"
+    elif p < 0.05:
+        decision = "Reject H0"
+    else:
+        decision = "Fail to reject H0"
+
+    test_records.append({
+        "Test": test_name,
+        "Null hypothesis": null_hypothesis,
+        "p-value": p,
+        "Decision_5pct": decision,
+    })
+
+diagnostic_summary = pd.DataFrame(test_records)
+
+print("\nResidual diagnostic tests:\n")
+print(diagnostic_summary.round(6).to_string(index=False))
+
+print("\nDurbin-Watson:",
+      f"{m3_diagnostics['DW']:.4f}")
+
+print(
+    "\nNote: These diagnostic p-values describe the "
+    "original OLS residuals. HAC does not change them."
+)
+
+
+# ============================================================
+# 23. MULTICOLLINEARITY — VIF
+# ============================================================
+
+print_section("16. M3 — MULTICOLLINEARITY TESTS")
+
+X_m3 = m3_ols.model.exog
+exog_names = m3_ols.model.exog_names
+
+vif_records = []
+
+for j, name in enumerate(exog_names):
+
+    if name == "Intercept":
+        continue
+
+    vif_value = variance_inflation_factor(
+        X_m3, j
+    )
+
+    vif_records.append({
+        "Variable": name,
+        "VIF": vif_value,
+        "Tolerance": (
+            1 / vif_value
+            if vif_value > 0 else np.nan
+        ),
+    })
+
+vif_table = pd.DataFrame(vif_records)
+
+print("\nVariance Inflation Factors:\n")
+print(vif_table.round(4).to_string(index=False))
+
+print("\nPairwise correlations between regressors:\n")
+print(
+    m3_train[m3_features]
+    .corr()
+    .round(4)
+    .to_string()
+)
+
+print("\nDesign matrix condition number:")
+print(f"{m3_ols.condition_number:.4f}")
+
+print(
+    "\nVIF above 5 may warrant investigation; "
+    "VIF above 10 is often treated as substantial."
+)
+print(
+    "These are guidelines, not formal significance tests."
+)
+
+
+# ============================================================
+# 24. STATIONARITY OF M3 VARIABLES
+# ============================================================
+
+print_section("17. M3 — STATIONARITY TESTS")
+
+stationarity_records = []
+
+for variable in [
+    m3_config["target"],
+    *m3_features,
+]:
+
+    series = m3_train[variable].dropna()
+
+    adf = adfuller(
+        series,
+        regression="c",
+        autolag="AIC",
+    )
+
+    kpss_result = kpss(
+        series,
+        regression="c",
+        nlags="auto",
+    )
+
+    stationarity_records.append({
+        "Variable": variable,
+        "ADF_p": adf[1],
+        "KPSS_p": kpss_result[1],
+        "ADF_Reject_UnitRoot": adf[1] < 0.05,
+        "KPSS_Reject_Stationarity": (
+            kpss_result[1] < 0.05
+        ),
+    })
+
+stationarity_table = pd.DataFrame(
+    stationarity_records
+)
+
+print(stationarity_table.round(5).to_string(index=False))
+
+print("\nADF H0: Unit root.")
+print("KPSS H0: Stationarity.")
+print(
+    "Results can be distorted by structural breaks "
+    "and should not be treated as definitive proof."
+)
+
+
+# ============================================================
+# 25. CHOW TEST — OCTOBER 2009
+# ============================================================
+
+print_section("18. M3 — CHOW STRUCTURAL BREAK TEST")
+
+BREAK_DATE = pd.Period("2009-10", freq="M")
+
+before = m3_train.loc[
+    m3_train.index < BREAK_DATE
+]
+
+after = m3_train.loc[
+    m3_train.index >= BREAK_DATE
+]
+
+k = int(m3_ols.df_model + 1)
+
+print("Break date:", BREAK_DATE)
+print("Before observations:", len(before))
+print("After observations :", len(after))
+print("Parameters         :", k)
+
+if len(before) > k and len(after) > k:
+
+    model_before = smf.ols(
+        m3_formula,
+        data=before,
+    ).fit()
+
+    model_after = smf.ols(
+        m3_formula,
+        data=after,
+    ).fit()
+
+    rss_pooled = m3_ols.ssr
+
+    rss_split = (
+        model_before.ssr + model_after.ssr
+    )
+
+    n_total = len(before) + len(after)
+
+    chow_f = (
+        ((rss_pooled - rss_split) / k)
+        /
+        (rss_split / (n_total - 2 * k))
+    )
+
+    chow_p = f_distribution.sf(
+        chow_f,
+        k,
+        n_total - 2 * k,
+    )
+
+    print(f"\nChow F-statistic: {chow_f:.4f}")
+    print(f"Chow p-value    : {chow_p:.6f}")
+
+    if chow_p < 0.05:
+        print(
+            "Classical Chow test rejects "
+            "parameter stability."
+        )
+    else:
+        print(
+            "Classical Chow test does not reject "
+            "parameter stability."
+        )
+
+    coefficient_comparison = pd.DataFrame({
+        "Before": model_before.params,
+        "After": model_after.params,
+    })
+
+    coefficient_comparison["Difference"] = (
+        coefficient_comparison["After"]
+        - coefficient_comparison["Before"]
+    )
+
+    print("\nPre-break versus post-break coefficients:\n")
+
+    print(
+        coefficient_comparison
+        .round(4)
+        .to_string()
+    )
+
+else:
+    print(
+        "Chow test skipped: insufficient "
+        "observations on either side."
+    )
+
+print(
+    "\nImportant: The classical Chow test assumes "
+    "an appropriate error structure. Serial correlation "
+    "or heteroskedasticity can invalidate its usual "
+    "F-reference distribution."
+)
+
+
+# ============================================================
+# 26. ADDITIONAL SPECIFICATION AND STABILITY TESTS
+# ============================================================
+
+print_section("19. M3 — ADDITIONAL SPECIFICATION TESTS")
+
+# Ramsey RESET: omitted nonlinear functional forms
+try:
+    reset_result = linear_reset(
+        m3_ols,
+        power=2,
+        use_f=True,
+    )
+
+    print(
+        f"Ramsey RESET p-value : "
+        f"{float(reset_result.pvalue):.6f}"
+    )
+
+except (ValueError, AssertionError) as error:
+    print("RESET unavailable:", error)
+
+# CUSUM: parameter stability diagnostic
+try:
+    cusum = breaks_cusumolsresid(
+        m3_ols.resid,
+        ddof=k,
+    )
+
+    print(f"CUSUM statistic      : {cusum[0]:.4f}")
+    print(f"CUSUM p-value        : {cusum[1]:.6f}")
+
+except (ValueError, AssertionError) as error:
+    print("CUSUM unavailable:", error)
+
+print(
+    "\nRESET and CUSUM are additional specification "
+    "diagnostics. Their conventional p-values also "
+    "require appropriate statistical assumptions."
+)
+
+
+
