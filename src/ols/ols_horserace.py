@@ -1,38 +1,48 @@
-
+from itertools import product
 from pathlib import Path
+import warnings
 
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-import statsmodels.formula.api as smf
-
-from scipy.stats import jarque_bera
-from statsmodels.stats.stattools import durbin_watson
-from statsmodels.stats.diagnostic import (
-    acorr_breusch_godfrey,
-    acorr_ljungbox,
-    het_breuschpagan,
-    het_white,
-    het_arch,
-)
-
-import ols_helper as ols
+import statsmodels.api as sm
+from scipy.stats import norm
+from statsmodels.tools.sm_exceptions import InterpolationWarning
+from statsmodels.tsa.stattools import adfuller, kpss
 
 
 # ============================================================
-# 1. CONFIGURATION
+# CONFIGURATION
 # ============================================================
 
 ROOT = Path(__file__).resolve().parents[2]
+DATA_PATH = ROOT / "data" / "fred_raw_v2.csv"
+OUTPUT_DIR = ROOT / "outputs" / "ols"
 
 TRAIN_START = pd.Period("2001-01", freq="M")
-FIRST_TARGET = pd.Period("2015-01", freq="M")
-LAST_TARGET = pd.Period("2025-11", freq="M")
-
-VALIDATION_END = pd.Period("2020-12", freq="M")
-TEST_START = pd.Period("2021-01", freq="M")
+TRAIN_END = pd.Period("2015-01", freq="M")
+EVAL_START = TRAIN_END + 1
+EVAL_END_REQUESTED = pd.Period("2026-11", freq="M")
 
 MAX_LAG = 6
+MAX_DIFFERENCE = 2
+ALPHA = 0.05
+CW_HAC_LAGS = 4
+
+Y = "gr10y_yield_pct"
+DY = "dy"
+
+SOURCE_COLUMNS = {
+    "inflation": "gr_hicp_annual_rate_pct",
+    "german_yield": "de10y_yield_pct",
+    "interbank": "gr3m_interbank_pct",
+    "unemployment": "gr_unemployment_pct",
+    "vix": "VIXCLS",
+    "manufacturing_growth": "GRCPRMNTO01GYSAM",
+}
+
+BASE = ("inflation", "german_yield", "interbank")
+WITH_UNEMP = (*BASE, "unemployment")
+WITH_ACTIVITY = (*BASE, "vix", "manufacturing_growth")
 
 WINDOWS = {
     "Expanding": None,
@@ -40,1892 +50,509 @@ WINDOWS = {
     "Rolling_120": 120,
 }
 
-TARGET_LEVEL = "gr10y_yield_pct"
-TARGET_CHANGE = "gr10y_yield_change"
-
-ALL_VARIABLES = [
-    "inflation",
-    "german_yield",
-    "unemployment",
-    "interbank",
-]
-
-# Main model selected for detailed examination
-FOCUS_MODEL = "M3_Diff_NoUnemp"
-
-M3_EXPANDING = f"{FOCUS_MODEL}__Expanding"
-M3_ROLLING = f"{FOCUS_MODEL}__Rolling_60"
-
-
-# ============================================================
-# 2. FORMATTING FUNCTIONS
-# ============================================================
-
-def print_section(title):
-    print("\n" + "=" * 85)
-    print(f"  {title}")
-    print("=" * 85)
-
-
-def print_table(df, decimals=4, index=False):
-
-    if df.empty:
-        print("No observations available.")
-        return
-
-    print(
-        df.round(decimals).to_string(index=index)
-    )
-
-
-def format_p(p):
-
-    if pd.isna(p):
-        return "N/A"
-
-    if p < 0.0001:
-        return "<0.0001"
-
-    return f"{p:.4f}"
-
-
-def print_best_model(metrics, title):
-
-    print_section(title)
-
-    best = metrics.loc[
-        metrics["RMSE_pp"].idxmin()
-    ]
-
-    print(f"Model              : {best['Model']}")
-    print(f"RMSE               : {best['RMSE_pp']:.4f} pp")
-    print(f"MAE                : {best['MAE_pp']:.4f} pp")
-    print(f"Mean forecast error: {best['Mean_Error_pp']:+.4f} pp")
-    print(f"Forecast months    : {int(best['N'])}")
-
-    if best["OOS_R2_vs_Naive"] > 0:
-        print("Result: Better RMSE than the naive benchmark.")
-
-    elif best["OOS_R2_vs_Naive"] < 0:
-        print("Result: Worse RMSE than the naive benchmark.")
-
-    else:
-        print("Result: Equal RMSE to the naive benchmark.")
-
-    return str(best["Model"])
-
-
-# ============================================================
-# 3. DEFINE FOUR OLS MODELS
-# ============================================================
-
-MODEL_CONFIGS = {
-
-    "M1_Levels_NoUnemp": {
-        "target": TARGET_LEVEL,
-        "differenced": False,
-        "variables": [
-            "inflation",
-            "german_yield",
-            "interbank",
-        ],
-    },
-
-    "M2_Levels_Unemp": {
-        "target": TARGET_LEVEL,
-        "differenced": False,
-        "variables": ALL_VARIABLES,
-    },
-
-    "M3_Diff_NoUnemp": {
-        "target": TARGET_CHANGE,
-        "differenced": True,
-        "variables": [
-            "inflation",
-            "german_yield",
-            "interbank",
-        ],
-    },
-
-    "M4_Diff_Unemp": {
-        "target": TARGET_CHANGE,
-        "differenced": True,
-        "variables": ALL_VARIABLES,
-    },
+MODELS = {
+    "M1_Levels_NoUnemp": (Y, BASE),
+    "M2_Levels_Unemp": (Y, WITH_UNEMP),
+    "M3_Diff_NoUnemp": (DY, BASE),
+    "M4_Diff_Unemp": (DY, WITH_UNEMP),
+    "M5_Levels_VIX_Manufacturing": (Y, WITH_ACTIVITY),
+    "M6_Diff_VIX_Manufacturing": (DY, WITH_ACTIVITY),
 }
 
-
-# ============================================================
-# 4. LOAD AND TRANSFORM DATA
-# ============================================================
-
-print_section("1. LOADING DATA")
-
-raw = ols.load_data(
-    ROOT / "data" / "fred_raw.csv"
-)
-
-# M3 and M4 forecast yield changes.
-raw[TARGET_CHANGE] = (
-    raw[TARGET_LEVEL].diff()
-)
-
-difference_schemes = {
-
-    False: {
-        "inflation": 0,
-        "german_yield": 0,
-        "unemployment": 0,
-        "interbank": 0,
-    },
-
-    True: {
-        "inflation": 1,
-        "german_yield": 1,
-        "unemployment": 2,
-        "interbank": 1,
-    },
+FIXED_BASE_LAG_MODELS = {
+    "M5_Levels_VIX_Manufacturing",
+    "M6_Diff_VIX_Manufacturing",
 }
 
-prepared = {}
-
-for differenced, orders in difference_schemes.items():
-
-    prepared[differenced] = ols.create_lags(
-        raw.copy(),
-        max_lag=MAX_LAG,
-        difference_orders=orders,
-    )
-
-print("Dataset starts   :", raw.index.min())
-print("Dataset ends     :", raw.index.max())
-print("Target           : Greek 10-year government yield")
-print("Forecast horizon : One month ahead")
-print("BIC selection    : Data through December 2014")
-
-
-# ============================================================
-# 5. INITIAL BIC LAG SELECTION
-# ============================================================
-
-print_section("2. INITIAL MODEL SPECIFICATIONS")
-
-INITIAL_ORIGIN = FIRST_TARGET - 1
-
-for model_name, config in MODEL_CONFIGS.items():
-
-    data = prepared[config["differenced"]]
-
-    best_orders, best_bic = ols.select_lags(
-        df=data,
-        target=config["target"],
-        variables=config["variables"],
-        max_lag=MAX_LAG,
-        start=TRAIN_START,
-        end=INITIAL_ORIGIN,
-        include_crisis=False,
-    )
-
-    config["lag_orders"] = best_orders
-    config["initial_bic"] = best_bic
-
-    features = [
-        f"{variable}_lag{lag}"
-        for variable, order in best_orders.items()
-        for lag in range(1, order + 1)
-    ]
-
-    config["features"] = features
-
-    config["formula"] = (
-        config["target"]
-        + " ~ "
-        + " + ".join(features)
-    )
-
-    # Common candidate sample for BIC selection.
-    config["required_columns"] = [
-        config["target"],
-        *[
-            f"{variable}_lag{lag}"
-            for variable in config["variables"]
-            for lag in range(1, MAX_LAG + 1)
-        ],
-    ]
-
-    print(f"\n{model_name}")
-    print("-" * 70)
-    print("Target variable :", config["target"])
-    print("Selected lags   :", best_orders)
-    print(f"Initial BIC     : {best_bic:.4f}")
-    print("Formula         :", config["formula"])
-
-
-# ============================================================
-# 6. RESIDUAL DIAGNOSTICS
-# ============================================================
-
-def run_diagnostics(model):
-
-    residuals = np.asarray(model.resid)
-    exog = model.model.exog
-
-    bg = acorr_breusch_godfrey(
-        model,
-        nlags=4,
-    )
-
-    lb = acorr_ljungbox(
-        residuals,
-        lags=[4],
-        return_df=True,
-    )
-
-    bp = het_breuschpagan(
-        residuals,
-        exog,
-    )
-
-    try:
-        white = het_white(
-            residuals,
-            exog,
-        )
-        white_p = float(white[1])
-
-    except (ValueError, AssertionError):
-        white_p = np.nan
-
-    arch = het_arch(
-        residuals,
-        nlags=4,
-    )
-
-    jb = jarque_bera(residuals)
-
-    return {
-        "N": int(model.nobs),
-        "R2": model.rsquared,
-        "Adjusted_R2": model.rsquared_adj,
-        "DW": durbin_watson(residuals),
-        "BG_p": bg[1],
-        "LjungBox_p": lb["lb_pvalue"].iloc[0],
-        "BP_p": bp[1],
-        "White_p": white_p,
-        "ARCH_p": arch[1],
-        "JB_p": jb.pvalue,
-    }
-
-
-def print_diagnostic_interpretation(row):
-
-    print_section(
-        f"DIAGNOSTICS — {row['model']} / {row['window']}"
-    )
-
-    print("Snapshot      :", row["snapshot"])
-    print("Forecast month:", row["forecast_month"])
-    print("Observations  :", int(row["N"]))
-    print(f"R-squared     : {row['R2']:.4f}")
-    print(f"Adjusted R2   : {row['Adjusted_R2']:.4f}")
-    print(f"Durbin-Watson : {row['DW']:.4f}")
-
-    tests = {
-
-        "BG_p": (
-            "Breusch-Godfrey",
-            "Serial correlation detected",
-            "Serial correlation not rejected",
-        ),
-
-        "LjungBox_p": (
-            "Ljung-Box",
-            "Residual autocorrelation detected",
-            "Autocorrelation not rejected",
-        ),
-
-        "BP_p": (
-            "Breusch-Pagan",
-            "Heteroskedasticity detected",
-            "Heteroskedasticity not detected",
-        ),
-
-        "White_p": (
-            "White",
-            "Heteroskedasticity detected",
-            "Heteroskedasticity not detected",
-        ),
-
-        "ARCH_p": (
-            "ARCH LM",
-            "ARCH effects detected",
-            "ARCH effects not detected",
-        ),
-
-        "JB_p": (
-            "Jarque-Bera",
-            "Residual normality rejected",
-            "Normality not rejected",
-        ),
-    }
-
-    print("\nTests at the 5% significance level:\n")
-
-    for column, (
-        name, reject_text, no_reject_text
-    ) in tests.items():
-
-        p = row[column]
-
-        if pd.isna(p):
-            result = "Unavailable"
-
-        elif p < 0.05:
-            result = reject_text
-
-        else:
-            result = no_reject_text
-
-        print(
-            f"{name:<20} "
-            f"p={format_p(p):<10} {result}"
-        )
-
-
-# ============================================================
-# 7. ESTIMATION WINDOW FUNCTION
-# ============================================================
-
-def get_training_sample(
-    data,
-    origin,
-    window,
-    required_columns,
-):
-
-    if window is None:
-        start = TRAIN_START
-
-    else:
-        start = origin - (window - 1)
-
-    return data.loc[
-        start:origin
-    ].dropna(subset=required_columns)
-
-
-# ============================================================
-# 8. AUTOMATED FORECASTING
-# ============================================================
-
-print_section("3. RUNNING MONTHLY FORECASTS")
-
-forecast_records = []
-diagnostic_records = []
-
-targets = pd.period_range(
-    FIRST_TARGET,
-    LAST_TARGET,
-    freq="M",
-)
-
-for model_name, config in MODEL_CONFIGS.items():
-
-    data = prepared[config["differenced"]]
-    features = config["features"]
-
-    for window_name, window in WINDOWS.items():
-
-        first_snapshot = None
-        last_snapshot = None
-
-        count = 0
-
-        for target in targets:
-
-            origin = target - 1
-
-            train = get_training_sample(
-                data=data,
-                origin=origin,
-                window=window,
-                required_columns=config["required_columns"],
-            )
-
-            next_x = data.reindex(
-                [target]
-            )[features]
-
-            previous_yield = raw[TARGET_LEVEL].get(
-                origin,
-                np.nan,
-            )
-
-            actual_yield = raw[TARGET_LEVEL].get(
-                target,
-                np.nan,
-            )
-
-            # Only evaluate valid one-step forecasts.
-            if (
-                len(train) <= len(features) + 10
-                or next_x.isna().any().any()
-                or pd.isna(previous_yield)
-                or pd.isna(actual_yield)
-            ):
-                continue
-
-            # Re-estimate OLS at every forecast origin.
-            model = smf.ols(
-                config["formula"],
-                data=train,
-            ).fit()
-
-            prediction = float(
-                model.predict(next_x).iloc[0]
-            )
-
-            # Convert all forecasts into yield LEVELS.
-            if config["differenced"]:
-                forecast_yield = (
-                    previous_yield + prediction
-                )
-
-            else:
-                forecast_yield = prediction
-
-            error = actual_yield - forecast_yield
-
-            forecast_records.append({
-                "target": target,
-                "model": model_name,
-                "window": window_name,
-                "actual": actual_yield,
-                "forecast": forecast_yield,
-                "error": error,
-                "absolute_error": abs(error),
-            })
-
-            if first_snapshot is None:
-                first_snapshot = (target, model)
-
-            last_snapshot = (target, model)
-            count += 1
-
-        # Residual diagnostics for first and last forecasts.
-        if first_snapshot is not None:
-
-            snapshots = {
-                "First": first_snapshot,
-                "Last": last_snapshot,
-            }
-
-            for snapshot_name, (
-                snapshot_month,
-                snapshot_model,
-            ) in snapshots.items():
-
-                diagnostic_records.append({
-                    "model": model_name,
-                    "window": window_name,
-                    "snapshot": snapshot_name,
-                    "forecast_month": str(snapshot_month),
-                    **run_diagnostics(snapshot_model),
-                })
-
-        print(
-            f"{model_name:<23} "
-            f"{window_name:<12} "
-            f"{count:>4} valid forecasts"
-        )
-
-
-# ============================================================
-# 9. CREATE COMMON-MONTH FORECAST TABLE
-# ============================================================
-
-print_section("4. VERIFYING FORECAST OBSERVATIONS")
-
-forecasts = pd.DataFrame(forecast_records)
-
-if forecasts.empty:
-    raise ValueError("No valid forecasts generated.")
-
-forecasts["configuration"] = (
-    forecasts["model"]
-    + "__"
-    + forecasts["window"]
-)
-
-wide = forecasts.pivot(
-    index="target",
-    columns="configuration",
-    values="forecast",
-)
-
-expected = {
-    f"{model}__{window}"
-    for model in MODEL_CONFIGS
-    for window in WINDOWS
+MIN_LAG = {"vix": 1, "manufacturing_growth": 2}
+
+BASE_DIFF_ORDERS = {
+    "inflation": 1,
+    "german_yield": 1,
+    "interbank": 1,
+    "unemployment": 2,
 }
 
-missing = expected - set(wide.columns)
+CW_COMPARISONS = {
+    "M2_Levels_Unemp": "M1_Levels_NoUnemp",
+    "M4_Diff_Unemp": "M3_Diff_NoUnemp",
+}
 
-if missing:
-    raise ValueError(
-        f"Missing forecasting configurations: {missing}"
-    )
-
-# Ensure all 12 OLS configurations use the same months.
-wide = wide.dropna(
-    subset=list(expected)
-)
-
-if wide.empty:
-    raise ValueError(
-        "No common forecast months found."
-    )
-
-wide = wide.sort_index()
-
-# Actual observed Greek yield.
-wide["actual"] = raw[TARGET_LEVEL].reindex(
-    wide.index
-)
-
-# Naive one-month-ahead forecast.
-wide["Naive"] = pd.Series(
-    {
-        month: raw[TARGET_LEVEL].get(
-            month - 1,
-            np.nan,
-        )
-        for month in wide.index
-    }
-)
-
-wide = wide.dropna(
-    subset=["actual", "Naive"]
-)
-
-all_targets = pd.period_range(
-    FIRST_TARGET,
-    LAST_TARGET,
-    freq="M",
-)
-
-excluded_months = all_targets.difference(
-    wide.index
-)
-
-print("Requested period  :", FIRST_TARGET, "to", LAST_TARGET)
-print("Valid months      :", len(wide))
-print("OLS configurations:", len(expected))
-
-print("\nExcluded months:")
-
-if len(excluded_months):
-    print(", ".join(map(str, excluded_months)))
-
-else:
-    print("None")
+SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 
 
 # ============================================================
-# 10. FORECAST ACCURACY METRICS
+# DATA AND TRANSFORMATIONS
 # ============================================================
 
-def calculate_metrics(data):
+def load_data():
+    if not DATA_PATH.is_file():
+        raise FileNotFoundError(f"CSV not found: {DATA_PATH}")
 
-    if data.empty:
-        raise ValueError("Evaluation sample is empty.")
+    raw = pd.read_csv(DATA_PATH, encoding="utf-8-sig")
+    raw.columns = raw.columns.str.strip()
+    raw = raw.rename(columns={
+        c: "date" for c in raw.columns
+        if c.lower() in {"date", "observation_date"}
+    })
 
-    naive_errors = data["actual"] - data["Naive"]
-    naive_mse = np.mean(naive_errors ** 2)
+    required = ["date", Y, *SOURCE_COLUMNS.values()]
+    missing = [c for c in required if c not in raw.columns]
+    if missing:
+        raise ValueError(f"Missing CSV columns: {', '.join(missing)}")
 
-    records = []
+    raw = raw[required].copy()
+    dates = pd.to_datetime(raw.pop("date"), errors="raise")
+    if dates.isna().any():
+        raise ValueError("The CSV contains a missing date.")
 
-    for name in data.columns:
+    raw.index = pd.PeriodIndex(dates, freq="M", name="month")
+    if raw.index.has_duplicates:
+        raise ValueError("The CSV contains more than one row for a month.")
 
-        if name == "actual":
-            continue
+    raw = raw.sort_index().apply(pd.to_numeric, errors="coerce")
+    raw = raw.replace([np.inf, -np.inf], np.nan)
+    raw = raw.rename(columns={v: k for k, v in SOURCE_COLUMNS.items()})
 
-        errors = data["actual"] - data[name]
+    last_yield = raw[Y].last_valid_index()
+    if last_yield is None or last_yield < EVAL_START:
+        raise ValueError("No Greek yield observations in the evaluation period.")
 
-        mse = np.mean(errors ** 2)
+    eval_end = min(EVAL_END_REQUESTED, last_yield)
+    calendar = pd.period_range(TRAIN_START, eval_end, freq="M", name="month")
+    raw = raw.reindex(calendar)
+    raw[DY] = raw[Y].diff()
+    raw["naive"] = raw[Y].shift(1)
 
-        records.append({
-            "Model": name,
-            "N": len(errors),
-            "RMSE_pp": np.sqrt(mse),
-            "MAE_pp": np.mean(np.abs(errors)),
-            "Mean_Error_pp": np.mean(errors),
-            "OOS_R2_vs_Naive": (
-                1 - mse / naive_mse
-                if naive_mse > 0 else np.nan
-            ),
-        })
-
-    return (
-        pd.DataFrame(records)
-        .sort_values("RMSE_pp")
-        .reset_index(drop=True)
-    )
-
-
-# ============================================================
-# 11. VALIDATION AND FINAL TEST PERIODS
-# ============================================================
-
-validation = wide.loc[
-    FIRST_TARGET:VALIDATION_END
-]
-
-final_test = wide.loc[
-    TEST_START:LAST_TARGET
-]
-
-if validation.empty or final_test.empty:
-    raise ValueError(
-        "Validation or final test period is empty."
-    )
-
-validation_metrics = calculate_metrics(validation)
-final_metrics = calculate_metrics(final_test)
-full_metrics = calculate_metrics(wide)
+    return raw, last_yield, eval_end
 
 
-# ============================================================
-# 12. MODEL SELECTION — VALIDATION ONLY
-# ============================================================
-
-print_section("5. VALIDATION — MODEL SELECTION")
-
-print(
-    "Period:",
-    validation.index.min(),
-    "to",
-    validation.index.max(),
-)
-
-print("Months:", len(validation))
-
-print("\nModels ranked by RMSE:\n")
-print_table(validation_metrics)
-
-best_overall = print_best_model(
-    validation_metrics,
-    "BEST OVERALL VALIDATION MODEL"
-)
-
-ols_validation = validation_metrics[
-    validation_metrics["Model"] != "Naive"
-].copy()
-
-best_ols = print_best_model(
-    ols_validation,
-    "BEST OLS MODEL — VALIDATION"
-)
-
-rolling_validation = ols_validation[
-    ols_validation["Model"].str.contains("Rolling_")
-].copy()
-
-best_rolling = print_best_model(
-    rolling_validation,
-    "BEST ROLLING OLS — VALIDATION"
-)
+def difference(series, order):
+    for _ in range(order):
+        series = series.diff()
+    return series
 
 
-# ============================================================
-# 13. FINAL PSEUDO-OUT-OF-SAMPLE EVALUATION
-# ============================================================
-
-print_section("6. FINAL OUT-OF-SAMPLE EVALUATION")
-
-print(
-    "Period:",
-    final_test.index.min(),
-    "to",
-    final_test.index.max(),
-)
-
-print("Months:", len(final_test))
-
-print("\nAll configurations ranked by RMSE:\n")
-print_table(final_metrics)
-
-selected_names = list(dict.fromkeys([
-    "Naive",
-    best_overall,
-    best_ols,
-    best_rolling,
-    M3_EXPANDING,
-    M3_ROLLING,
-]))
-
-selected_final = final_metrics[
-    final_metrics["Model"].isin(selected_names)
-].copy()
-
-print_section(
-    "VALIDATION-SELECTED MODELS AND M3 ON FINAL TEST"
-)
-
-print_table(selected_final)
-
-print(
-    "\nModel selection uses validation RMSE; "
-    "final-period results evaluate performance."
-)
+def longest_complete_run(series):
+    valid = series.notna()
+    groups = valid.ne(valid.shift(fill_value=False)).cumsum()
+    blocks = (block.dropna() for _, block in series.groupby(groups))
+    return max(blocks, key=len, default=series.iloc[:0])
 
 
-# ============================================================
-# 14. M3 EXPANDING VS M3 ROLLING VS NAIVE
-# ============================================================
-
-def compare_m3_period(data, period_name):
-
-    print_section(
-        f"7. M3 FORECAST COMPARISON — {period_name}"
-    )
-
-    selected = data[
-        ["actual", M3_EXPANDING, M3_ROLLING, "Naive"]
-    ].copy()
-
-    selected = selected.rename(
-        columns={
-            "actual": "Actual_Yield",
-            M3_EXPANDING: "M3_Expanding",
-            M3_ROLLING: "M3_Rolling_60",
-            "Naive": "Naive_Forecast",
-        }
-    )
-
-    selected["Expanding_Error_pp"] = (
-        selected["Actual_Yield"]
-        - selected["M3_Expanding"]
-    )
-
-    selected["Rolling_Error_pp"] = (
-        selected["Actual_Yield"]
-        - selected["M3_Rolling_60"]
-    )
-
-    selected["Naive_Error_pp"] = (
-        selected["Actual_Yield"]
-        - selected["Naive_Forecast"]
-    )
-
+def select_difference_order(series, name):
     results = []
 
-    error_columns = {
-        "M3 Expanding": "Expanding_Error_pp",
-        "M3 Rolling 60": "Rolling_Error_pp",
-        "Naive": "Naive_Error_pp",
+    for order in range(MAX_DIFFERENCE + 1):
+        sample = longest_complete_run(difference(series, order))
+        if len(sample) < 30 or sample.nunique() < 2:
+            results.append(f"d={order}: insufficient usable data")
+            continue
+
+        try:
+            adf_p = adfuller(sample, regression="c", autolag="AIC")[1]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", InterpolationWarning)
+                kpss_p = kpss(sample, regression="c", nlags="auto")[1]
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            results.append(f"d={order}: {exc}")
+            continue
+
+        results.append(f"d={order}: ADF p={adf_p:.4g}, KPSS p={kpss_p:.4g}")
+        if adf_p < ALPHA <= kpss_p:
+            return order
+
+    raise ValueError(
+        f"No differencing order passed both tests for {name}. "
+        + " | ".join(results)
+    )
+
+
+def feature_name(variable, lag):
+    return f"{variable}_lag{lag}"
+
+
+def build_features(raw, diff_orders):
+    data = raw[[Y, DY]].copy()
+    for variable in SOURCE_COLUMNS:
+        transformed = difference(raw[variable], diff_orders.get(variable, 0))
+        for lag in range(MIN_LAG.get(variable, 1), MAX_LAG + 1):
+            data[feature_name(variable, lag)] = transformed.shift(lag)
+    return data
+
+
+# ============================================================
+# MODEL SELECTION — INITIAL SAMPLE ONLY
+# ============================================================
+
+def lag_choices(model_name, variables):
+    choices = []
+    for variable in variables:
+        if model_name in FIXED_BASE_LAG_MODELS and variable in BASE:
+            choices.append((1,))
+        else:
+            choices.append(range(MIN_LAG.get(variable, 1), MAX_LAG + 1))
+    return choices
+
+
+def make_fitter(train, target, features):
+    x = train.loc[:, features].copy()
+    x.insert(0, "const", 1.0)
+    return sm.OLS(train[target], x, missing="raise")
+
+
+def select_model(name, target, variables, data):
+    choices = lag_choices(name, variables)
+    candidate_features = [
+        feature_name(variable, lag)
+        for variable, options in zip(variables, choices)
+        for lag in range(MIN_LAG.get(variable, 1), max(options) + 1)
+    ]
+    required = [target, *candidate_features]
+
+    # Every candidate for a specification uses the same initial rows.
+    train = data.loc[TRAIN_START:TRAIN_END].dropna(subset=required)
+    if len(train) <= len(candidate_features) + 10:
+        raise ValueError(f"Too few complete initial observations for {name}.")
+
+    best = None
+    for orders in product(*choices):
+        terms = [
+            (variable, lag)
+            for variable, last_lag in zip(variables, orders)
+            for lag in range(MIN_LAG.get(variable, 1), last_lag + 1)
+        ]
+        features = [feature_name(variable, lag) for variable, lag in terms]
+        fit = make_fitter(train, target, features).fit()
+
+        if fit.model.rank < len(features) + 1 or not np.isfinite(fit.bic):
+            continue
+
+        if best is None or fit.bic < best["fit"].bic:
+            best = {
+                "target": target,
+                "terms": terms,
+                "features": features,
+                "required": required,
+                "fit": fit,
+            }
+
+    if best is None:
+        raise ValueError(f"No valid BIC candidate for {name}.")
+
+    return best
+
+
+def equation(config, diff_orders):
+    is_difference = config["target"] == DY
+    lhs = "ΔYₜ" if is_difference else "Yₜ"
+    terms = []
+
+    for i, (variable, lag) in enumerate(config["terms"], start=1):
+        order = diff_orders.get(variable, 0) if is_difference else 0
+        prefix = ("", "Δ", "Δ²")[order]
+        beta = str(i).translate(SUBSCRIPT)
+        terms.append(f"β{beta}({prefix}{variable}_lag{lag})")
+
+    lines = [f"{lhs} = β₀ + " + " + ".join(terms[:2])]
+    for i in range(2, len(terms), 2):
+        lines.append("      + " + " + ".join(terms[i:i + 2]))
+    lines[-1] += " + εₜ"
+    return "\n".join(lines)
+
+
+# ============================================================
+# ONE-MONTH-AHEAD FORECASTS
+# ============================================================
+
+def forecast_model(raw, data, config, targets, window_size):
+    target = config["target"]
+    features = config["features"]
+    predictions = pd.Series(np.nan, index=targets, dtype=float)
+    training_indices = {}
+
+    for month in targets:
+        origin = month - 1
+        start = TRAIN_START if window_size is None else max(
+            TRAIN_START, origin - (window_size - 1)
+        )
+
+        actual = raw.at[month, Y]
+        previous = raw.at[month, "naive"]
+        next_x = data.loc[[month], features]
+
+        if pd.isna(actual) or pd.isna(previous) or next_x.isna().any().any():
+            continue
+
+        train = data.loc[start:origin].dropna(subset=config["required"])
+        if len(train) <= len(features) + 10:
+            continue
+
+        fit = make_fitter(train, target, features).fit()
+        if fit.model.rank < len(features) + 1:
+            continue
+
+        next_x = next_x.copy()
+        next_x.insert(0, "const", 1.0)
+        prediction = float(fit.predict(next_x).iloc[0])
+
+        if target == DY:
+            prediction += previous
+
+        if np.isfinite(prediction):
+            predictions.at[month] = prediction
+            training_indices[month] = train.index
+
+    return predictions, training_indices
+
+
+def forecast_metrics(results, label):
+    actual = results["actual"]
+    error = actual - results[label]
+    mse = float(error.pow(2).mean())
+    mean_mse = float((actual - actual.mean()).pow(2).mean())
+    naive_mse = float((actual - results["Naive"]).pow(2).mean())
+
+    return {
+        "RMSE_pp": np.sqrt(mse),
+        "MAE_pp": error.abs().mean(),
+        "OOS_R2_Standard": 1 - mse / mean_mse if mean_mse > 0 else np.nan,
+        "OOS_R2_vs_Naive": 1 - mse / naive_mse if naive_mse > 0 else np.nan,
     }
 
-    for name, error_col in error_columns.items():
 
-        errors = selected[error_col]
+# ============================================================
+# CLARK–WEST — UNEMPLOYMENT COMPARISONS
+# ============================================================
 
-        results.append({
-            "Model": name,
-            "N": len(errors),
-            "RMSE_pp": np.sqrt(
-                np.mean(errors ** 2)
-            ),
-            "MAE_pp": np.mean(
-                np.abs(errors)
-            ),
-            "Mean_Error_pp": np.mean(errors),
-        })
+def clark_west(results, restricted, unrestricted, targets):
+    actual = results["actual"]
+    f_r = results[restricted]
+    f_u = results[unrestricted]
 
-    accuracy = (
-        pd.DataFrame(results)
-        .sort_values("RMSE_pp")
-        .reset_index(drop=True)
-    )
+    adjusted = (actual - f_r).pow(2) - (actual - f_u).pow(2)
+    adjusted += (f_r - f_u).pow(2)
 
-    print("Period:", selected.index.min(),
-          "to", selected.index.max())
+    n = len(adjusted)
+    if n <= CW_HAC_LAGS + 1:
+        return None
 
-    print("Forecast months:", len(selected))
+    mean = float(adjusted.mean())
 
-    print("\nForecast accuracy (lower is better):\n")
-    print_table(accuracy)
+    # Preserve calendar lag distances when evaluation months are missing.
+    scores = (adjusted - mean).reindex(targets).fillna(0.0).to_numpy()
+    variance_sum = float(scores @ scores)
 
-    best = accuracy.iloc[0]
+    for lag in range(1, CW_HAC_LAGS + 1):
+        weight = 1 - lag / (CW_HAC_LAGS + 1)
+        variance_sum += 2 * weight * float(scores[lag:] @ scores[:-lag])
 
+    if not np.isfinite(variance_sum) or variance_sum <= 0:
+        return None
+
+    statistic = mean / (np.sqrt(variance_sum) / n)
+    return statistic, float(norm.sf(statistic))
+
+
+def unemployment_comparison(
+    model, window, configs, training_indices, results, targets
+):
+    restricted_model = CW_COMPARISONS.get(model)
+    if restricted_model is None:
+        return
+
+    restricted = f"{restricted_model}__{window}"
+    unrestricted = f"{model}__{window}"
+
+    restricted_features = set(configs[restricted_model]["features"])
+    unrestricted_features = set(configs[model]["features"])
+
+    if not restricted_features < unrestricted_features:
+        print("Clark–West: N/A — BIC-selected equations are not nested.")
+        return
+
+    if any(
+        not training_indices[restricted][month].equals(
+            training_indices[unrestricted][month]
+        )
+        for month in results.index
+    ):
+        print("Clark–West: N/A — the models use different estimation rows.")
+        return
+
+    test = clark_west(results, restricted, unrestricted, targets)
+    if test is None:
+        print("Clark–West: N/A — standard error could not be estimated.")
+        return
+
+    statistic, p_value = test
+    note = "; levels, exploratory" if configs[model]["target"] == Y else ""
     print(
-        f"\nLowest RMSE: {best['Model']} "
-        f"({best['RMSE_pp']:.4f} pp)"
+        f"Clark–West vs {restricted_model}{note}: "
+        f"stat = {statistic:+.4f}, one-sided p = {p_value:.4g}"
     )
 
-    expanding_rmse = accuracy.loc[
-        accuracy["Model"] == "M3 Expanding",
-        "RMSE_pp"
-    ].iloc[0]
-
-    rolling_rmse = accuracy.loc[
-        accuracy["Model"] == "M3 Rolling 60",
-        "RMSE_pp"
-    ].iloc[0]
-
-    difference = rolling_rmse - expanding_rmse
-
-    print("\nM3 window comparison:")
-
-    if difference < 0:
-        print(
-            f"Rolling 60 improves RMSE over Expanding "
-            f"by {abs(difference):.4f} pp."
-        )
-
-    elif difference > 0:
-        print(
-            f"Expanding improves RMSE over Rolling 60 "
-            f"by {difference:.4f} pp."
-        )
-
-    else:
-        print("Both M3 windows have equal RMSE.")
-
-    return selected, accuracy
-
-
-# Compare M3 across the full historical evaluation.
-m3_full, m3_full_accuracy = compare_m3_period(
-    wide,
-    "FULL PERIOD 2015–2025"
-)
-
-# Compare M3 on the final evaluation period.
-m3_final, m3_final_accuracy = compare_m3_period(
-    final_test,
-    "FINAL PERIOD 2021–2025"
-)
-
 
 # ============================================================
-# 15. ACTUAL VS PREDICTED MONTHLY VALUES
+# OUTPUT
 # ============================================================
 
-print_section("8. M3 — ACTUAL VS PREDICTED YIELDS")
-
-print("Final evaluation period:")
-print(
-    m3_final.index.min(),
-    "to",
-    m3_final.index.max(),
-)
-
-print("\nLast 12 forecast months:\n")
-
-display_columns = [
-    "Actual_Yield",
-    "M3_Expanding",
-    "M3_Rolling_60",
-    "Naive_Forecast",
-    "Expanding_Error_pp",
-    "Rolling_Error_pp",
-]
-
-print_table(
-    m3_final[display_columns].tail(12),
-    index=True,
-)
-
-print(
-    "\nForecast errors are actual minus predicted "
-    "yields, measured in percentage points."
-)
-
-
-# ============================================================
-# 16. RESIDUAL DIAGNOSTICS
-# ============================================================
-
-diagnostics_df = pd.DataFrame(
-    diagnostic_records
-)
-
-print_section("9. RESIDUAL DIAGNOSTICS — ALL MODELS")
-
-diagnostic_columns = [
-    "model",
-    "window",
-    "snapshot",
-    "DW",
-    "BG_p",
-    "LjungBox_p",
-    "BP_p",
-    "White_p",
-    "ARCH_p",
-    "JB_p",
-]
-
-print_table(
-    diagnostics_df[diagnostic_columns]
-)
-
-# Detailed diagnostics for M3 Expanding and Rolling 60.
-for window_name in ["Expanding", "Rolling_60"]:
-
-    selected_diagnostics = diagnostics_df[
-        (diagnostics_df["model"] == FOCUS_MODEL)
-        & (diagnostics_df["window"] == window_name)
-        & (diagnostics_df["snapshot"] == "Last")
-    ]
-
-    if not selected_diagnostics.empty:
-        print_diagnostic_interpretation(
-            selected_diagnostics.iloc[0]
-        )
-
-
-# ============================================================
-# 17. PLOT ACTUAL, EXPANDING, ROLLING, AND NAIVE
-# ============================================================
-
-print_section("10. PLOTTING M3 FORECAST COMPARISON")
-
-# Use full 2015-2025 evaluation period.
-plot_data = m3_full.copy()
-
-plot_data.index = plot_data.index.to_timestamp()
-
-fig, ax = plt.subplots(figsize=(15, 7))
-
-ax.plot(
-    plot_data.index,
-    plot_data["Actual_Yield"],
-    label="Actual Greek 10Y Yield",
-    linewidth=2.5,
-    color="black",
-)
-
-ax.plot(
-    plot_data.index,
-    plot_data["M3_Expanding"],
-    label="M3 Expanding Window",
-    linewidth=1.6,
-    linestyle="--",
-    color="tab:green",
-)
-
-ax.plot(
-    plot_data.index,
-    plot_data["M3_Rolling_60"],
-    label="M3 Rolling 60-Month Window",
-    linewidth=1.6,
-    linestyle="-.",
-    color="tab:orange",
-)
-
-# ax.plot(
-#     plot_data.index,
-#     plot_data["Naive_Forecast"],
-#     label="Naive Benchmark",
-#     linewidth=1.3,
-#     linestyle=":",
-#     color="tab:green",
-# )
-
-# Mark beginning of the final evaluation period.
-test_boundary = TEST_START.to_timestamp()
-
-ax.axvline(
-    test_boundary,
-    linestyle="--",
-    linewidth=1.2,
-    color="tab:red",
-    alpha=0.75,
-    label="Final Evaluation Begins (2021)",
-)
-
-ax.set_title(
-    "Greek 10-Year Government Bond Yield\n"
-    "M3 Expanding vs Rolling 60-Month Forecasts",
-    fontsize=14,
-)
-
-ax.set_xlabel("Forecast Month")
-ax.set_ylabel("Greek 10-Year Yield (%)")
-
-ax.grid(alpha=0.25)
-ax.legend(loc="best")
-
-plt.tight_layout()
-plt.show()
-
-
-# ============================================================
-# 18. OPTIONAL ERROR COMPARISON PLOT
-# ============================================================
-
-print_section("11. PLOTTING M3 FORECAST ERRORS")
-
-error_data = m3_full.copy()
-
-error_data.index = error_data.index.to_timestamp()
-
-fig, ax = plt.subplots(figsize=(15, 5))
-
-ax.plot(
-    error_data.index,
-    error_data["Expanding_Error_pp"],
-    label="M3 Expanding Forecast Error",
-    linewidth=1.4,
-    color="tab:blue",
-)
-
-ax.plot(
-    error_data.index,
-    error_data["Rolling_Error_pp"],
-    label="M3 Rolling 60 Forecast Error",
-    linewidth=1.4,
-    color="tab:orange",
-)
-
-ax.axhline(
-    0,
-    color="black",
-    linewidth=1,
-    linestyle=":",
-)
-
-ax.axvline(
-    TEST_START.to_timestamp(),
-    linestyle="--",
-    color="tab:red",
-    alpha=0.75,
-    label="Final Evaluation Begins",
-)
-
-ax.set_title(
-    "Greek 10-Year Yield Forecast Errors\n"
-    "M3 Expanding vs Rolling 60-Month Windows",
-)
-
-ax.set_xlabel("Forecast Month")
-ax.set_ylabel("Forecast Error (percentage points)")
-
-ax.grid(alpha=0.25)
-ax.legend()
-
-plt.tight_layout()
-plt.show()
-
-
-# ============================================================
-# 19. FINAL SUMMARY
-# ============================================================
-
-print_section("12. FINAL FORECASTING SUMMARY")
-
-print("Forecast evaluation completed.")
-
-print("\nMODEL SELECTION")
-print("Best overall on validation :", best_overall)
-print("Best OLS on validation     :", best_ols)
-print("Best rolling OLS           :", best_rolling)
-
-print("\nM3 — FINAL PERIOD ACCURACY")
-
-print_table(m3_final_accuracy)
-
-print("\nM3 — FULL PERIOD ACCURACY")
-
-print_table(m3_full_accuracy)
-
-print("\nFINAL INTERPRETATION")
-
-final_best = m3_final_accuracy.iloc[0]
-
-print(
-    f"Lowest final-period RMSE among M3 expanding, "
-    f"M3 rolling 60 and naive: {final_best['Model']}"
-)
-
-print(
-    "Model rankings are based on observed forecast "
-    "errors, not in-sample R-squared."
-)
-
-print(
-    "M3 predicts monthly yield changes, which are "
-    "added to the previous observed yield."
-)
-
-print(
-    "The pseudo-out-of-sample evaluation uses "
-    "historical data rather than real-time vintages."
-)
-
-print(
-    "The final-period data have previously been examined, "
-    "so the results are not an untouched holdout."
-)
-
-print("\nNo files or images were saved locally.")
-
-# ============================================================
-# DIAGNOSE M3 EXPANDING PHASE LAG
-# Actual vs predicted monthly yield changes
-# ============================================================
-
-print_section("M3 EXPANDING — PHASE LAG DIAGNOSTIC")
-
-phase_data = m3_full.copy()
-
-# Actual monthly yield change:
-# Actual current yield minus previous observed yield
-phase_data["Actual_Change"] = (
-    phase_data["Actual_Yield"]
-    - phase_data["Naive_Forecast"]
-)
-
-# Predicted yield change:
-# Expanding forecast minus previous observed yield
-phase_data["Predicted_Change"] = (
-    phase_data["M3_Expanding"]
-    - phase_data["Naive_Forecast"]
-)
-
-# Forecast errors in yield changes
-phase_data["Change_Error"] = (
-    phase_data["Actual_Change"]
-    - phase_data["Predicted_Change"]
-)
-
-print("\nMonthly yield-change forecasting accuracy")
-
-change_rmse = np.sqrt(
-    np.mean(phase_data["Change_Error"] ** 2)
-)
-
-change_mae = np.mean(
-    np.abs(phase_data["Change_Error"])
-)
-
-print(f"RMSE: {change_rmse:.4f} pp")
-print(f"MAE : {change_mae:.4f} pp")
-
-print("\nActual vs predicted monthly changes:")
-print(
-    phase_data[
-        ["Actual_Change", "Predicted_Change"]
-    ].tail(12).round(4).to_string()
-)
-
-# Plot
-plot_changes = phase_data.copy()
-plot_changes.index = plot_changes.index.to_timestamp()
-
-plt.figure(figsize=(14, 6))
-
-plt.plot(
-    plot_changes.index,
-    plot_changes["Actual_Change"],
-    label="Actual Monthly Yield Change",
-    linewidth=1.8,
-)
-
-plt.plot(
-    plot_changes.index,
-    plot_changes["Predicted_Change"],
-    label="M3 Expanding Predicted Change",
-    linestyle="--",
-    linewidth=1.8,
-)
-
-plt.axhline(
-    0,
-    color="black",
-    linestyle=":",
-    linewidth=1,
-)
-
-plt.title(
-    "M3 Expanding: Actual vs Predicted Monthly "
-    "Greek Yield Changes"
-)
-
-plt.xlabel("Month")
-plt.ylabel("Yield Change (percentage points)")
-
-plt.legend()
-plt.grid(alpha=0.25)
-plt.tight_layout()
-plt.show()
-
-# ============================================================
-# LEAD-LAG CORRELATION ANALYSIS
-# ============================================================
-
-print_section("M3 EXPANDING — LEAD-LAG CORRELATIONS")
-
-actual_changes = phase_data["Actual_Change"]
-predicted_changes = phase_data["Predicted_Change"]
-
-lag_results = []
-
-for lag in range(-6, 7):
-
-    correlation = (
-        predicted_changes.corr(
-            actual_changes.shift(-lag)
-        )
+def print_forecast_metrics(metrics):
+    print(f"RMSE:                  {metrics['RMSE_pp']:.4f} pp")
+    print(f"MAE:                   {metrics['MAE_pp']:.4f} pp")
+    print(f"OOS R² vs period mean: {metrics['OOS_R2_Standard']:.4f}")
+    print(f"OOS R² vs naïve:       {metrics['OOS_R2_vs_Naive']:.4f}")
+
+
+def main():
+    raw, last_yield, eval_end = load_data()
+    targets = pd.period_range(EVAL_START, eval_end, freq="M", name="month")
+
+    diff_orders = BASE_DIFF_ORDERS.copy()
+    for variable in ("vix", "manufacturing_growth"):
+        initial_series = raw.loc[TRAIN_START:TRAIN_END, variable]
+        diff_orders[variable] = select_difference_order(initial_series, variable)
+
+    prepared = {
+        Y: build_features(raw, {}),
+        DY: build_features(raw, diff_orders),
+    }
+
+    print(f"Initial estimation and lag selection: {TRAIN_START} to {TRAIN_END}")
+    print(f"Requested evaluation: {EVAL_START} to {EVAL_END_REQUESTED}")
+    print(f"Last available Greek yield in CSV: {last_yield}")
+    print("Forecast horizon: one month ahead")
+    print(
+        "M6 differencing orders: "
+        f"VIX d={diff_orders['vix']}, "
+        f"manufacturing growth d={diff_orders['manufacturing_growth']}"
     )
+    print("Manufacturing lag 2 is an assumption, not a release-date check.")
+    print("Selecting lags and fitting monthly forecasts...")
 
-    lag_results.append({
-        "Lag_Months": lag,
-        "Correlation": correlation,
+    configs = {}
+    training_indices = {}
+    prediction_columns = {
+        "actual": raw[Y].reindex(targets),
+        "Naive": raw["naive"].reindex(targets),
+    }
+
+    for name, (target, variables) in MODELS.items():
+        data = prepared[target]
+        config = select_model(name, target, variables, data)
+        configs[name] = config
+
+        for window, window_size in WINDOWS.items():
+            label = f"{name}__{window}"
+            predictions, rows_used = forecast_model(
+                raw, data, config, targets, window_size
+            )
+            if not predictions.notna().any():
+                raise ValueError(f"No valid forecasts for {label}.")
+
+            prediction_columns[label] = predictions
+            training_indices[label] = rows_used
+
+    all_forecasts = pd.DataFrame(prediction_columns, index=targets)
+    results = all_forecasts.dropna()
+
+    if results.empty:
+        raise ValueError("No months can be scored for all configurations.")
+
+    used_start = results.index.min()
+    used_end = results.index.max()
+    excluded = targets.difference(results.index)
+
+    print(f"\nEvaluation actually scored: {used_start} to {used_end}")
+    print(f"Common months scored: {len(results)} / {len(targets)}")
+    if eval_end < EVAL_END_REQUESTED:
+        print(f"Requested months after {eval_end} are unavailable for scoring.")
+    if len(excluded):
+        print("Excluded months within the available span:")
+        print("  " + ", ".join(map(str, excluded)))
+
+    print("All forecast errors are measured on yield levels.")
+    print("Initial AIC/BIC are not comparable across different targets or samples.")
+
+    metrics_rows = []
+
+    for name, config in configs.items():
+        fit = config["fit"]
+        initial_rows = fit.model.data.row_labels
+
+        for window in WINDOWS:
+            label = f"{name}__{window}"
+            metrics = forecast_metrics(results, label)
+
+            print(f"\nMODEL {name} — {window}")
+            print(equation(config, diff_orders))
+            print(
+                f"Initial fit: {initial_rows.min()} to {initial_rows.max()} "
+                f"(N={int(fit.nobs)})"
+            )
+            print(
+                f"Initial R²: {fit.rsquared:.4f}  |  "
+                f"Adjusted R²: {fit.rsquared_adj:.4f}"
+            )
+            print(f"Initial AIC: {fit.aic:.4f}  |  BIC: {fit.bic:.4f}")
+            print(f"OOS: {used_start} to {used_end} (N={len(results)})")
+            print_forecast_metrics(metrics)
+
+            unemployment_comparison(
+                name, window, configs, training_indices, results, targets
+            )
+
+            metrics_rows.append({
+                "Model": name,
+                "Window": window,
+                "Initial_Start": str(initial_rows.min()),
+                "Initial_End": str(initial_rows.max()),
+                "Initial_N": int(fit.nobs),
+                "Initial_R2": fit.rsquared,
+                "Initial_Adjusted_R2": fit.rsquared_adj,
+                "Initial_AIC": fit.aic,
+                "Initial_BIC": fit.bic,
+                "Evaluation_Start": str(used_start),
+                "Evaluation_End": str(used_end),
+                "Evaluation_N": len(results),
+                **metrics,
+            })
+
+    naive_metrics = forecast_metrics(results, "Naive")
+
+    print("\nNAÏVE BENCHMARK")
+    print("Ŷₜ = Yₜ₋₁")
+    print("Initial R² / AIC / BIC: N/A — no regression fitted.")
+    print(f"OOS: {used_start} to {used_end} (N={len(results)})")
+    print_forecast_metrics(naive_metrics)
+
+    metrics_rows.append({
+        "Model": "Naive",
+        "Window": "",
+        "Evaluation_Start": str(used_start),
+        "Evaluation_End": str(used_end),
+        "Evaluation_N": len(results),
+        **naive_metrics,
     })
 
-lag_df = pd.DataFrame(lag_results)
+    metrics_table = pd.DataFrame(metrics_rows)
 
-print(lag_df.round(4).to_string(index=False))
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    metrics_path = OUTPUT_DIR / "simple_model_metrics.csv"
+    forecasts_path = OUTPUT_DIR / "simple_model_forecasts.csv"
 
-valid_lags = lag_df.dropna(subset=["Correlation"])
+    export = all_forecasts.copy()
+    export["included_in_evaluation"] = export.index.isin(results.index)
+    for label in prediction_columns:
+        if label != "actual":
+            export[f"error_{label}"] = export["actual"] - export[label]
 
-if not valid_lags.empty:
+    metrics_table.to_csv(metrics_path, index=False)
+    export.to_csv(forecasts_path, index_label="month")
 
-    best_row = valid_lags.loc[
-        valid_lags["Correlation"].idxmax()
-    ]
+    print(f"\nMetrics saved to: {metrics_path}")
+    print(f"Forecasts and evaluation flags saved to: {forecasts_path}")
 
-    print("\nHighest sample correlation:")
 
-    print(
-        f"Lag: {int(best_row['Lag_Months'])} months"
-    )
-
-    print(
-        f"Correlation: {best_row['Correlation']:.4f}"
-    )
-
-# ============================================================
-# M3 EXPANDING — DIRECTIONAL ACCURACY
-# ============================================================
-
-print_section("M3 EXPANDING — DIRECTIONAL FORECAST ACCURACY")
-
-direction_data = phase_data[
-    ["Actual_Change", "Predicted_Change"]
-].dropna().copy()
-
-# Compare positive and negative changes.
-# Exclude zero actual changes from directional scoring.
-direction_data = direction_data[
-    direction_data["Actual_Change"] != 0
-]
-
-actual_direction = np.sign(
-    direction_data["Actual_Change"]
-)
-
-predicted_direction = np.sign(
-    direction_data["Predicted_Change"]
-)
-
-correct_direction = (
-    actual_direction == predicted_direction
-)
-
-direction_accuracy = (
-    correct_direction.mean() * 100
-)
-
-print("Observations:", len(direction_data))
-
-print(
-    f"Correct directional forecasts: "
-    f"{correct_direction.sum()}"
-)
-
-print(
-    f"Directional accuracy: "
-    f"{direction_accuracy:.2f}%"
-)
-
-# Positive vs negative direction counts
-print("\nActual direction distribution:")
-
-print(
-    actual_direction.value_counts()
-)
-
-print("\nPredicted direction distribution:")
-
-print(
-    predicted_direction.value_counts()
-)
-
-# ============================================================
-# M3 EXPANDING — FORECAST MAGNITUDE DIAGNOSTIC
-# ============================================================
-
-print_section("M3 EXPANDING — FORECAST MAGNITUDE DIAGNOSTIC")
-
-actual = phase_data["Actual_Change"]
-predicted = phase_data["Predicted_Change"]
-
-print("\nActual monthly yield changes:")
-print(f"Mean     : {actual.mean():+.4f} pp")
-print(f"Std dev  : {actual.std():.4f} pp")
-print(f"Mean abs : {actual.abs().mean():.4f} pp")
-
-print("\nPredicted monthly yield changes:")
-print(f"Mean     : {predicted.mean():+.4f} pp")
-print(f"Std dev  : {predicted.std():.4f} pp")
-print(f"Mean abs : {predicted.abs().mean():.4f} pp")
-
-print("\nForecast variability ratio:")
-print(
-    f"{predicted.std() / actual.std():.4f}"
-)
-
-# Compare errors during large and small yield movements
-diagnostic = phase_data[
-    ["Actual_Change", "Predicted_Change"]
-].dropna().copy()
-
-diagnostic["Absolute_Actual_Change"] = (
-    diagnostic["Actual_Change"].abs()
-)
-
-diagnostic["Absolute_Forecast_Error"] = (
-    diagnostic["Actual_Change"]
-    - diagnostic["Predicted_Change"]
-).abs()
-
-threshold = diagnostic[
-    "Absolute_Actual_Change"
-].median()
-
-diagnostic["Movement_Size"] = np.where(
-    diagnostic["Absolute_Actual_Change"] > threshold,
-    "Large movement",
-    "Small movement",
-)
-
-summary = diagnostic.groupby(
-    "Movement_Size"
-).agg(
-    N=("Absolute_Forecast_Error", "size"),
-    MAE_pp=("Absolute_Forecast_Error", "mean"),
-    Mean_Actual_Movement=(
-        "Absolute_Actual_Change", "mean"
-    ),
-)
-
-print("\nForecast errors by movement size:")
-print(summary.round(4).to_string())
-
-# ============================================================
-# M3 VS NAIVE — PERFORMANCE BY MOVEMENT SIZE
-# ============================================================
-
-print_section("M3 VS NAIVE — LARGE AND SMALL MOVEMENTS")
-
-# Naive predicts zero monthly yield change.
-diagnostic["Naive_Absolute_Error"] = (
-    diagnostic["Actual_Change"].abs()
-)
-
-diagnostic["M3_Squared_Error"] = (
-    diagnostic["Actual_Change"]
-    - diagnostic["Predicted_Change"]
-) ** 2
-
-diagnostic["Naive_Squared_Error"] = (
-    diagnostic["Actual_Change"] ** 2
-)
-
-results = []
-
-for category, group in diagnostic.groupby("Movement_Size"):
-
-    m3_rmse = np.sqrt(
-        group["M3_Squared_Error"].mean()
-    )
-
-    naive_rmse = np.sqrt(
-        group["Naive_Squared_Error"].mean()
-    )
-
-    results.append({
-        "Movement": category,
-        "N": len(group),
-        "M3_RMSE": m3_rmse,
-        "Naive_RMSE": naive_rmse,
-        "M3_MAE": group[
-            "Absolute_Forecast_Error"
-        ].mean(),
-        "Naive_MAE": group[
-            "Naive_Absolute_Error"
-        ].mean(),
-    })
-
-movement_results = pd.DataFrame(results)
-
-movement_results["RMSE_Difference"] = (
-    movement_results["M3_RMSE"]
-    - movement_results["Naive_RMSE"]
-)
-
-print(
-    movement_results.round(4).to_string(index=False)
-)
-
-print(
-    "\nPositive RMSE difference means M3 performs "
-    "worse than the naive benchmark."
-)
-
-# ============================================================
-# 20. M3 EXPANDING — COMPLETE ECONOMETRIC DIAGNOSTICS
-# ============================================================
-
-import statsmodels.api as sm
-
-from scipy.stats import f as f_distribution
-
-from statsmodels.stats.outliers_influence import (
-    variance_inflation_factor,
-)
-
-from statsmodels.stats.diagnostic import (
-    breaks_cusumolsresid,
-    linear_reset,
-)
-
-from statsmodels.tsa.stattools import adfuller, kpss
-
-
-print_section("13. M3 EXPANDING — ECONOMETRIC EVALUATION")
-
-M3_NAME = "M3_Diff_NoUnemp"
-
-m3_config = MODEL_CONFIGS[M3_NAME]
-m3_data = prepared[True]
-
-m3_features = m3_config["features"]
-m3_formula = m3_config["formula"]
-
-# Use the original pre-forecast estimation period.
-# This avoids estimating diagnostics on future test data.
-m3_train = m3_data.loc[
-    TRAIN_START:FIRST_TARGET - 1
-].dropna(
-    subset=m3_config["required_columns"]
-).copy()
-
-print("Model:", M3_NAME)
-print("Estimation period:", m3_train.index.min(),
-      "to", m3_train.index.max())
-print("Observations:", len(m3_train))
-print("Explanatory variables:", m3_features)
-
-print("\nRegression equation:")
-print(m3_formula)
-
-
-# ============================================================
-# 21. ORIGINAL OLS AND HAC-ROBUST ESTIMATION
-# ============================================================
-
-print_section("14. M3 — COEFFICIENTS AND T-STATISTICS")
-
-# Conventional OLS
-m3_ols = smf.ols(
-    m3_formula,
-    data=m3_train,
-).fit()
-
-# Newey-West HAC-robust standard errors
-m3_hac = smf.ols(
-    m3_formula,
-    data=m3_train,
-).fit(
-    cov_type="HAC",
-    cov_kwds={"maxlags": 4},
-)
-
-coefficient_table = pd.DataFrame({
-    "Coefficient": m3_ols.params,
-    "OLS_SE": m3_ols.bse,
-    "OLS_t": m3_ols.tvalues,
-    "OLS_p": m3_ols.pvalues,
-    "HAC_SE": m3_hac.bse,
-    "HAC_z": m3_hac.tvalues,
-    "HAC_p": m3_hac.pvalues,
-})
-
-coefficient_table["HAC_Significant_5pct"] = (
-    coefficient_table["HAC_p"] < 0.05
-)
-
-print("\nOLS versus Newey-West HAC inference:\n")
-print(coefficient_table.round(4).to_string())
-
-print("\nModel goodness of fit:")
-print(f"R-squared          : {m3_ols.rsquared:.4f}")
-print(f"Adjusted R-squared : {m3_ols.rsquared_adj:.4f}")
-print(f"AIC                : {m3_ols.aic:.4f}")
-print(f"BIC                : {m3_ols.bic:.4f}")
-
-print("\nJoint significance of explanatory variables:")
-print(f"Conventional F-statistic: {m3_ols.fvalue:.4f}")
-print(f"Conventional F p-value  : {m3_ols.f_pvalue:.6f}")
-
-# HAC-robust joint test: all slopes equal zero
-joint_restrictions = ", ".join(
-    f"{feature} = 0"
-    for feature in m3_features
-)
-
-joint_hac = m3_hac.wald_test(
-    joint_restrictions,
-    scalar=True,
-)
-
-print(f"HAC Wald statistic      : {float(joint_hac.statistic):.4f}")
-print(f"HAC Wald p-value        : {float(joint_hac.pvalue):.6f}")
-
-print("\nInterpretation:")
-print(
-    "HAC adjusts coefficient uncertainty for "
-    "autocorrelation and heteroskedasticity."
-)
-print(
-    "The OLS coefficients and point forecasts "
-    "do not change."
-)
-print(
-    "HAC_z uses the robust asymptotic normal reference "
-    "distribution rather than the conventional OLS t test."
-)
-
-
-# ============================================================
-# 22. SERIAL CORRELATION AND HETEROSKEDASTICITY
-# ============================================================
-
-print_section("15. M3 — RESIDUAL ASSUMPTION TESTS")
-
-m3_diagnostics = run_diagnostics(m3_ols)
-
-diagnostic_tests = {
-    "Breusch-Godfrey (lag 4)": (
-        "BG_p",
-        "No serial correlation",
-    ),
-    "Ljung-Box (lag 4)": (
-        "LjungBox_p",
-        "No residual autocorrelation",
-    ),
-    "Breusch-Pagan": (
-        "BP_p",
-        "Homoskedasticity",
-    ),
-    "White": (
-        "White_p",
-        "Homoskedasticity",
-    ),
-    "ARCH LM (lag 4)": (
-        "ARCH_p",
-        "No ARCH effects",
-    ),
-    "Jarque-Bera": (
-        "JB_p",
-        "Normally distributed errors",
-    ),
-}
-
-test_records = []
-
-for test_name, (column, null_hypothesis) in diagnostic_tests.items():
-
-    p = m3_diagnostics[column]
-
-    if pd.isna(p):
-        decision = "Unavailable"
-    elif p < 0.05:
-        decision = "Reject H0"
-    else:
-        decision = "Fail to reject H0"
-
-    test_records.append({
-        "Test": test_name,
-        "Null hypothesis": null_hypothesis,
-        "p-value": p,
-        "Decision_5pct": decision,
-    })
-
-diagnostic_summary = pd.DataFrame(test_records)
-
-print("\nResidual diagnostic tests:\n")
-print(diagnostic_summary.round(6).to_string(index=False))
-
-print("\nDurbin-Watson:",
-      f"{m3_diagnostics['DW']:.4f}")
-
-print(
-    "\nNote: These diagnostic p-values describe the "
-    "original OLS residuals. HAC does not change them."
-)
-
-
-# ============================================================
-# 23. MULTICOLLINEARITY — VIF
-# ============================================================
-
-print_section("16. M3 — MULTICOLLINEARITY TESTS")
-
-X_m3 = m3_ols.model.exog
-exog_names = m3_ols.model.exog_names
-
-vif_records = []
-
-for j, name in enumerate(exog_names):
-
-    if name == "Intercept":
-        continue
-
-    vif_value = variance_inflation_factor(
-        X_m3, j
-    )
-
-    vif_records.append({
-        "Variable": name,
-        "VIF": vif_value,
-        "Tolerance": (
-            1 / vif_value
-            if vif_value > 0 else np.nan
-        ),
-    })
-
-vif_table = pd.DataFrame(vif_records)
-
-print("\nVariance Inflation Factors:\n")
-print(vif_table.round(4).to_string(index=False))
-
-print("\nPairwise correlations between regressors:\n")
-print(
-    m3_train[m3_features]
-    .corr()
-    .round(4)
-    .to_string()
-)
-
-print("\nDesign matrix condition number:")
-print(f"{m3_ols.condition_number:.4f}")
-
-print(
-    "\nVIF above 5 may warrant investigation; "
-    "VIF above 10 is often treated as substantial."
-)
-print(
-    "These are guidelines, not formal significance tests."
-)
-
-
-# ============================================================
-# 24. STATIONARITY OF M3 VARIABLES
-# ============================================================
-
-print_section("17. M3 — STATIONARITY TESTS")
-
-stationarity_records = []
-
-for variable in [
-    m3_config["target"],
-    *m3_features,
-]:
-
-    series = m3_train[variable].dropna()
-
-    adf = adfuller(
-        series,
-        regression="c",
-        autolag="AIC",
-    )
-
-    kpss_result = kpss(
-        series,
-        regression="c",
-        nlags="auto",
-    )
-
-    stationarity_records.append({
-        "Variable": variable,
-        "ADF_p": adf[1],
-        "KPSS_p": kpss_result[1],
-        "ADF_Reject_UnitRoot": adf[1] < 0.05,
-        "KPSS_Reject_Stationarity": (
-            kpss_result[1] < 0.05
-        ),
-    })
-
-stationarity_table = pd.DataFrame(
-    stationarity_records
-)
-
-print(stationarity_table.round(5).to_string(index=False))
-
-print("\nADF H0: Unit root.")
-print("KPSS H0: Stationarity.")
-print(
-    "Results can be distorted by structural breaks "
-    "and should not be treated as definitive proof."
-)
-
-
-# ============================================================
-# 25. CHOW TEST — OCTOBER 2009
-# ============================================================
-
-print_section("18. M3 — CHOW STRUCTURAL BREAK TEST")
-
-BREAK_DATE = pd.Period("2009-10", freq="M")
-
-before = m3_train.loc[
-    m3_train.index < BREAK_DATE
-]
-
-after = m3_train.loc[
-    m3_train.index >= BREAK_DATE
-]
-
-k = int(m3_ols.df_model + 1)
-
-print("Break date:", BREAK_DATE)
-print("Before observations:", len(before))
-print("After observations :", len(after))
-print("Parameters         :", k)
-
-if len(before) > k and len(after) > k:
-
-    model_before = smf.ols(
-        m3_formula,
-        data=before,
-    ).fit()
-
-    model_after = smf.ols(
-        m3_formula,
-        data=after,
-    ).fit()
-
-    rss_pooled = m3_ols.ssr
-
-    rss_split = (
-        model_before.ssr + model_after.ssr
-    )
-
-    n_total = len(before) + len(after)
-
-    chow_f = (
-        ((rss_pooled - rss_split) / k)
-        /
-        (rss_split / (n_total - 2 * k))
-    )
-
-    chow_p = f_distribution.sf(
-        chow_f,
-        k,
-        n_total - 2 * k,
-    )
-
-    print(f"\nChow F-statistic: {chow_f:.4f}")
-    print(f"Chow p-value    : {chow_p:.6f}")
-
-    if chow_p < 0.05:
-        print(
-            "Classical Chow test rejects "
-            "parameter stability."
-        )
-    else:
-        print(
-            "Classical Chow test does not reject "
-            "parameter stability."
-        )
-
-    coefficient_comparison = pd.DataFrame({
-        "Before": model_before.params,
-        "After": model_after.params,
-    })
-
-    coefficient_comparison["Difference"] = (
-        coefficient_comparison["After"]
-        - coefficient_comparison["Before"]
-    )
-
-    print("\nPre-break versus post-break coefficients:\n")
-
-    print(
-        coefficient_comparison
-        .round(4)
-        .to_string()
-    )
-
-else:
-    print(
-        "Chow test skipped: insufficient "
-        "observations on either side."
-    )
-
-print(
-    "\nImportant: The classical Chow test assumes "
-    "an appropriate error structure. Serial correlation "
-    "or heteroskedasticity can invalidate its usual "
-    "F-reference distribution."
-)
-
-
-# ============================================================
-# 26. ADDITIONAL SPECIFICATION AND STABILITY TESTS
-# ============================================================
-
-print_section("19. M3 — ADDITIONAL SPECIFICATION TESTS")
-
-# Ramsey RESET: omitted nonlinear functional forms
-try:
-    reset_result = linear_reset(
-        m3_ols,
-        power=2,
-        use_f=True,
-    )
-
-    print(
-        f"Ramsey RESET p-value : "
-        f"{float(reset_result.pvalue):.6f}"
-    )
-
-except (ValueError, AssertionError) as error:
-    print("RESET unavailable:", error)
-
-# CUSUM: parameter stability diagnostic
-try:
-    cusum = breaks_cusumolsresid(
-        m3_ols.resid,
-        ddof=k,
-    )
-
-    print(f"CUSUM statistic      : {cusum[0]:.4f}")
-    print(f"CUSUM p-value        : {cusum[1]:.6f}")
-
-except (ValueError, AssertionError) as error:
-    print("CUSUM unavailable:", error)
-
-print(
-    "\nRESET and CUSUM are additional specification "
-    "diagnostics. Their conventional p-values also "
-    "require appropriate statistical assumptions."
-)
-
-
-
+if __name__ == "__main__":
+    main()
