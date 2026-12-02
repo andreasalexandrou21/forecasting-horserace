@@ -106,6 +106,8 @@ From `ecm_regime.py` (all add one term to the baseline A0):
 Other checks (in `run_log.txt` or the exploratory runs):
 - **Rolling windows:** the baseline is worse than naive for every window length (24, 36, 60, 120 months: 1.08 to 1.13). B1 with a 24-month window gives 0.980, but every other window length is above 1.13, so this is noise from picking the window.
 - **Stress interaction with other state variables:** GR-Bund spread level × Δy reaches adj R² 0.226 but fails BG(4) (p 0.007). Rolling volatility × Δy adds nothing. A high-stress dummy × Δy has VIF 27.
+- **Not tested:** rating-change dummies (no public rating history that a script can download from FRED, ECB or Eurostat) and ECB programme dummies (SMP 2010, OMT 2012, PSPP 2015: Greek bonds were excluded from PSPP, and a step dummy starting in 2015 has almost no history inside the validation window).
+- **Reproducibility:** a fresh clone with the research data deleted, re-downloaded by `get_data.py` and re-run, reproduces `run_log.txt` exactly.
 - **The SovCISS gap transformed:** logit or a fitted quadratic map to the spread lifts the gap regressor to p 0.04 at best (R² +0.01).
 
 ## Dead ends and why
