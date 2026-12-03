@@ -24,6 +24,7 @@ def cached_mean_race(n_eval, h):
     """Avoid refitting ARIMA when only chart options or the theme change."""
     return run_mean_race(Y, n_eval, h)
 
+
 # One colour per model everywhere (Okabe-Ito, colourblind-safe). Add OLS/ARIMA/GARCH here.
 # "Actual" is drawn in the theme's ink colour so it stays visible in dark mode.
 COLORS = {
@@ -441,9 +442,9 @@ tabs = dcc.Tabs(
                 html.Div(id="board"),
                 html.P(
                     "Ratio = model loss / naive loss. Below 1 beats the naive random walk. "
-                    "Best RMSE marked. ARIMA(4,1,0) is identified by the Box-Jenkins "
-                    "procedure on the initial training window, then re-estimated at every "
-                    "forecast origin. OLS and "
+                    "Best RMSE marked. ARIMA(0,1,1) on the log yield with a March 2020 dummy "
+                    "is identified by the Box-Jenkins procedure on the initial training "
+                    "window, then re-estimated at every forecast origin. OLS and "
                     "Diebold-Mariano p-values come next.",
                     className="hint",
                 ),
@@ -576,7 +577,7 @@ def update(n_eval, h, events, dark):
     naive = board.loc["Naive"]
     arima = board.loc["ARIMA"]
     arima_spec = board.attrs["arima_spec"]
-    arima_label = format_arima_spec(arima_spec["order"], arima_spec["trend"])
+    arima_label = format_arima_spec(arima_spec)
     kpis = [
         kpi(
             "Latest yield",

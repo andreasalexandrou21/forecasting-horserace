@@ -17,10 +17,17 @@ MIN_EST = 60  # our choice: keep at least 5 years to estimate on
 HORIZONS = (1, 3)  # brief 2.3: h=1 mandatory, h=3 extra credit for monthly data
 DEFAULT_EVAL = 78  # last ~25% of 310 months (brief: 20-30% is a reasonable default)
 # Identified on the initial estimation sample by the Box-Jenkins workflow in
-# arima_identify.py: d from ADF/KPSS, p/q from ACF/PACF plus candidate fits,
-# followed by residual Ljung-Box diagnostics. No drift is used for the I(1) yield.
-BOX_JENKINS_ORDER = (4, 1, 0)
-BOX_JENKINS_TREND = "n"
+# arima_identify.py. The level model ARIMA(4,1,0) failed Jarque-Bera (kurtosis 34) and
+# ARCH-LM, so following the lecture remedies the model is fitted on 100 x log(yield) with
+# an outlier dummy for March 2020 (COVID). Re-identified on that series: d = 1 from
+# ADF/KPSS, lowest BIC with clean Ljung-Box residuals is ARIMA(0,1,1), no drift.
+BOX_JENKINS_SPEC = {
+    "order": (0, 1, 1),
+    "trend": "n",
+    "log": True,
+    "dummy": "2020-03",
+    "method": "Box-Jenkins",
+}
 
 
 def load_data(path=DATA_PATH):
@@ -70,18 +77,25 @@ def mae(err):
     return float(np.mean(np.abs(err)))
 
 
-def format_arima_spec(order, trend):
+def format_arima_spec(spec):
     """Human-readable model label for the dashboard and reproduction output."""
-    suffix = {"c": " + mean", "t": " + drift", "n": ""}[trend]
-    return f"ARIMA{order}{suffix}"
+    p, d, q = spec["order"]
+    label = f"ARIMA({p},{d},{q})"
+    label += {"c": " + mean", "t": " + drift", "n": ""}[spec["trend"]]
+    if spec.get("log"):
+        label += " on log yield"
+    if spec.get("dummy"):
+        label += f" + {spec['dummy']} dummy"
+    return label
 
 
-def fit_arima(y_train, order, trend):
+def fit_arima(y_train, order, trend, exog=None):
     """Fit one ARIMA model while containing harmless optimiser warnings."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return ARIMA(
             y_train.astype(float),
+            exog=exog,
             order=order,
             trend=trend,
             enforce_stationarity=True,
@@ -96,18 +110,23 @@ def expanding_arima_forecast(y, n_eval, h, spec=None):
     coefficients are re-estimated using only observations available at every origin.
     """
     first_target = len(y) - n_eval
-    spec = spec or {
-        "order": BOX_JENKINS_ORDER,
-        "trend": BOX_JENKINS_TREND,
-        "method": "Box-Jenkins",
-    }
+    spec = spec or BOX_JENKINS_SPEC
+    z = 100 * np.log(y) if spec.get("log") else y
 
     values = []
     for target in range(first_target, len(y)):
         origin = target - h
-        train = y.iloc[: origin + 1]
-        result = fit_arima(train, spec["order"], spec["trend"])
-        values.append(float(result.forecast(steps=h).iloc[-1]))
+        train = z.iloc[: origin + 1]
+        exog = future = None
+        # The dummy only enters once its month is in the training window; otherwise it
+        # would be a column of zeros. It is 0 in every forecast month.
+        if spec.get("dummy") and train.index[-1] >= pd.Timestamp(spec["dummy"]):
+            exog = (train.index == spec["dummy"]).astype(float)
+            future = np.zeros(h)
+        result = fit_arima(train, spec["order"], spec["trend"], exog)
+        value = float(result.forecast(steps=h, exog=future).iloc[-1])
+        # Back to % with exp (L10/TA5 work in logs; exp gives the median forecast).
+        values.append(np.exp(value / 100) if spec.get("log") else value)
 
     forecast = pd.Series(values, index=y.index[-n_eval:], name="ARIMA")
     return forecast, spec
@@ -153,12 +172,13 @@ if __name__ == "__main__":
             pass
     y, filled = load_data()
     assert not y.isna().any() and [d.strftime("%Y-%m") for d in filled] == ["2015-07"]
-    # ARIMA(0,1,0) without drift is exactly the naive random walk.
-    rw, _ = expanding_arima_forecast(
-        y,
-        MIN_EVAL,
-        1,
-        {"order": (0, 1, 0), "trend": "n", "method": "alignment test"},
-    )
-    assert np.allclose(rw, naive_forecast(y, MIN_EVAL, 1))
+    # ARIMA(0,1,0) without drift is exactly the naive random walk, in levels and in logs.
+    for log in (False, True):
+        rw, _ = expanding_arima_forecast(
+            y,
+            MIN_EVAL,
+            1,
+            {"order": (0, 1, 0), "trend": "n", "log": log, "method": "alignment test"},
+        )
+        assert np.allclose(rw, naive_forecast(y, MIN_EVAL, 1))
     print("horserace self-check passed (including ARIMA alignment)")

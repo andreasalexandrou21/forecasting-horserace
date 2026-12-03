@@ -74,10 +74,13 @@ first time, right-click it, choose Open, then confirm.
   brief). The rest is the estimation window.
 - **Naive benchmark:** random walk, the forecast of y(t+h) made at t is y(t).
 - **ARIMA:** the Box-Jenkins workflow in `arima_identify.py` uses the initial estimation
-  sample only: ADF/KPSS support first differencing; ACF/PACF and candidate fits identify
-  ARIMA(4,1,0) without drift; residual Ljung-Box checks support the four-lag model. That
-  order is then held fixed in the race, coefficients are re-estimated on an expanding
-  window at every forecast origin, and the genuine h-step forecast is used.
+  sample only. In levels, ARIMA(4,1,0) left fat-tailed residuals (kurtosis 34) and ARCH
+  effects, so following the lecture remedies the model is fitted on 100 x log(yield) with
+  a dummy for March 2020 (COVID). Re-identified on that series: ADF/KPSS give d = 1, and
+  ARIMA(0,1,1) without drift has the lowest BIC with clean Ljung-Box residuals (kurtosis
+  falls to 7.2). That specification is held fixed in the race, coefficients are
+  re-estimated on an expanding window at every forecast origin, and the h-step forecast
+  is converted back to % with exp.
 - **Losses:** RMSE and MAE, plus each model's ratio to the naive loss (below 1 beats naive).
 
 ## Adding a model
