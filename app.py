@@ -659,13 +659,19 @@ def score_card(res, total):
         ],
         className="board",
     )
-    lines = [f"Models beaten: +{res['wins']}", f"Skill bonus: +{res['skill']}"]
+    lines = [("Models beaten", f"+{res['wins']}"), ("Skill bonus", f"+{res['skill']}")]
     if res["multiplier"] > 1:
-        lines.append(f"Streak: x{res['multiplier']}")
+        lines.append(("Streak", f"x{res['multiplier']}"))
     if res["hint_cost"]:
-        lines.append(f"Hints: -{res['hint_cost']}")
-    lines += [f"Round: {res['total']}", f"Game: {total}"]
-    return [table, html.Ul([html.Li(s) for s in lines], className="breakdown")]
+        lines.append(("Hints", f"-{res['hint_cost']}"))
+    lines += [("Round", res["total"]), ("Game", total)]
+    return [
+        table,
+        html.Ul(
+            [html.Li([html.Span(k), html.Span(v)]) for k, v in lines],
+            className="breakdown",
+        ),
+    ]
 
 
 def leaderboard_table(board):
@@ -1056,9 +1062,37 @@ def render_game(g, board, drawn):
         out[14] = True
         return out + boards
     r, c = g["round"], g["cutoffs"][g["round"]]
-    head = f"Round {r + 1} of {game.ROUNDS}. Score {game_total(g)}."
+    text = f"Round {r + 1} of {game.ROUNDS}. Score {game_total(g)}."
     if "year" in g["hints"]:
-        head += f" Today is {Y.index[c]:%Y}."
+        text += f" Today is {Y.index[c]:%Y}."
+    # One dot per round: filled gold for a full sweep, navy for played, ring for current.
+    dots = [
+        html.Span(
+            className="dot "
+            + (
+                ("sweep" if all(g["results"][i]["beaten"].values()) else "played")
+                if i < len(g["results"])
+                else "current"
+                if i == r
+                else ""
+            ),
+            title=f"Round {i + 1}",
+        )
+        for i in range(game.ROUNDS)
+    ]
+    s = g["streak"]
+    streak = (
+        f"Streak {s}: x{game.STREAK_MULT} active"
+        if s >= game.STREAK_AFTER
+        else f"Streak {s} of {game.STREAK_AFTER + 1} for x{game.STREAK_MULT}"
+        if s
+        else None
+    )
+    head = [
+        html.Span(dots, className="dots", **{"aria-hidden": "true"}),
+        html.Span(text),
+        html.Span(streak, className="streak") if streak else None,
+    ]
     recent = Y.iloc[c - 11 : c + 1]
     table = html.Table(
         [
