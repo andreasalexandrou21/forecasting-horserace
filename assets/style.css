@@ -104,3 +104,10 @@ main { min-width: 0; }
 
 .placeholder { background: var(--card); border: 1px dashed var(--line); border-radius: 8px; padding: 16px 20px; margin-top: 16px; max-width: 760px; }
 .placeholder p { color: var(--muted); line-height: 1.5; }
+
+/* Play tab. A class display rule would beat the hidden attribute the callbacks toggle. */
+[hidden] { display: none !important; }
+/* No browser panning/scrolling while dragging on the chart. */
+#game-fig .nsewdrag { cursor: crosshair; touch-action: none; }
+.play { background: var(--card); border-radius: 0 0 8px 8px; padding: 16px 20px; }
+.controls-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }

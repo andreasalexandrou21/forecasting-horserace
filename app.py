@@ -1,6 +1,7 @@
 """Forecasting Horserace dashboard. Run: python app.py"""
 
 import hashlib
+import random
 import pickle
 from functools import lru_cache
 from pathlib import Path
@@ -9,7 +10,20 @@ import pandas as pd
 import plotly.graph_objects as go
 import plotly.io as pio
 from plotly.subplots import make_subplots
-from dash import Dash, Input, Output, dcc, html
+from dash import (
+    ClientsideFunction,
+    Dash,
+    Input,
+    Output,
+    State,
+    ctx,
+    dcc,
+    html,
+    no_update,
+)
+from dash.exceptions import PreventUpdate
+
+import game
 
 from horserace import (
     DEFAULT_EVAL,
@@ -486,6 +500,280 @@ controls = html.Div(
     className="sidebar",
 )
 
+# ---- Play tab: Beat the Model -------------------------------------------------------
+GAME_PATHS = game.precompute(Y)  # model paths at every playable cutoff, fitted once
+POOL = sorted(GAME_PATHS)
+YOU = "#CC79A7"  # Okabe-Ito pink, unused by any model
+WINDOW = 48  # months of history on the drawing chart, so the 12-month zone stays wide
+
+
+def game_total(g):
+    return sum(r["total"] for r in g["results"])
+
+
+def game_figure(g, drawn):
+    r = g["round"]
+    c = g["cutoffs"][r]
+    last = float(Y.iloc[c])
+    hist = Y.iloc[max(0, c - WINDOW + 1) : c + 1]
+    if g["phase"] == "draw":
+        # Dates hidden: the x-axis counts months from the cutoff ("today").
+        x_hist = list(range(1 - len(hist), 1))
+        fig = go.Figure(
+            go.Scatter(
+                x=x_hist,
+                y=hist.tolist(),
+                name="History",
+                line=dict(color=T["ink"], width=2),
+            )
+        )
+        if "arima" in g["hints"]:
+            fig.add_trace(
+                go.Scatter(
+                    x=list(range(game.STEPS + 1)),
+                    y=[last, *GAME_PATHS[c]["ARIMA"]],
+                    name="ARIMA (hint)",
+                    line=dict(color=COLORS["ARIMA"], width=1.5),
+                    opacity=0.6,
+                )
+            )
+        shown = (drawn or {}).get("shown") or []
+        fig.add_trace(
+            go.Scatter(
+                x=list(range(len(shown) + 1)),
+                y=[last, *shown],
+                name="You",
+                mode="lines+markers",
+                line=dict(color=YOU, width=3),
+                marker_size=6,
+            )
+        )
+        fig.add_vrect(x0=0.5, x1=12.5, fillcolor=YOU, opacity=0.06, line_width=0)
+        fig.add_annotation(
+            x=6.5, y=1, yref="paper", yanchor="bottom", text="Draw the next 12 months"
+        )
+        pad = max(1.5, 0.8 * (hist.max() - hist.min()))
+        return base_layout(fig, None).update_layout(
+            meta=f"draw-{r}-{c}",  # draw.js resets the drawing when this changes
+            dragmode=False,
+            hovermode=False,
+            showlegend=False,
+            height=440,
+            margin_t=40,
+            xaxis=dict(
+                range=[x_hist[0] - 0.5, 12.5],
+                title_text="Months from today",
+                showspikes=False,
+                fixedrange=True,
+            ),
+            yaxis=dict(
+                range=[max(0, hist.min() - pad), hist.max() + pad],
+                fixedrange=True,
+                ticksuffix="%",
+                title_text="Yield (% p.a.)",
+            ),
+        )
+    # Reveal: real dates, then draw.js animates the actual path month by month.
+    dates = Y.index[c : c + game.STEPS + 1]
+    fig = go.Figure(
+        go.Scatter(
+            x=hist.index,
+            y=hist.tolist(),
+            name="History",
+            line=dict(color=T["ink"], width=2),
+            hovertemplate="%{y:.2f}%",
+        )
+    )
+    for m, p in GAME_PATHS[c].items():
+        fig.add_trace(
+            go.Scatter(
+                x=dates,
+                y=[last, *p],
+                name=m,
+                line=dict(color=color(m), width=1.6),
+                visible="legendonly",
+                meta="model",
+                hovertemplate="%{y:.2f}%",
+            )
+        )
+    fig.add_trace(
+        go.Scatter(
+            x=dates,
+            y=[last, *g["user"]],
+            name="You",
+            line=dict(color=YOU, width=3),
+            hovertemplate="%{y:.2f}%",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=dates[:1],
+            y=[last],
+            name="Actual",
+            line=dict(color=T["ink"], width=3.5),
+            hovertemplate="%{y:.2f}%",
+        )
+    )
+    vals = [*hist, *Y.iloc[c : c + game.STEPS + 1], *g["user"]]
+    vals += [v for p in GAME_PATHS[c].values() for v in p]
+    pad = 0.08 * (max(vals) - min(vals))
+    events = [
+        label
+        for d, label in EVENTS.items()
+        if hist.index[0] <= pd.Timestamp(d) <= dates[-1]
+    ]
+    return base_layout(
+        fig,
+        f"{dates[1]:%b %Y} to {dates[-1]:%b %Y}",
+        "Around this time: " + ", ".join(events) if events else None,
+    ).update_layout(
+        height=440,
+        yaxis=dict(range=[min(vals) - pad, max(vals) + pad], ticksuffix="%"),
+    )
+
+
+def score_card(res, total):
+    rows = [("You", res["user_mae"], None)] + [
+        (m, e, res["beaten"][m]) for m, e in res["model_mae"].items()
+    ]
+    table = html.Table(
+        [
+            html.Thead(
+                html.Tr([html.Th("Forecast"), html.Th("MAE (pp)"), html.Th("")])
+            ),
+            html.Tbody(
+                [
+                    html.Tr(
+                        [
+                            html.Td(n),
+                            html.Td(f"{e:.3f}"),
+                            html.Td(
+                                "" if b is None else "beaten" if b else "not beaten",
+                                className="win" if b else "lose" if b is False else "",
+                            ),
+                        ]
+                    )
+                    for n, e, b in rows
+                ]
+            ),
+        ],
+        className="board",
+    )
+    lines = [f"Models beaten: +{res['wins']}", f"Skill bonus: +{res['skill']}"]
+    if res["multiplier"] > 1:
+        lines.append(f"Streak: x{res['multiplier']}")
+    if res["hint_cost"]:
+        lines.append(f"Hints: -{res['hint_cost']}")
+    lines += [f"Round: {res['total']}", f"Game: {total}"]
+    return [table, html.Ul([html.Li(s) for s in lines], className="breakdown")]
+
+
+def leaderboard_table(board):
+    if not board:
+        return html.P("No scores yet. Be the first.", className="hint")
+    return html.Table(
+        [
+            html.Thead(html.Tr([html.Th("#"), html.Th("Name"), html.Th("Score")])),
+            html.Tbody(
+                [
+                    html.Tr([html.Td(i), html.Td(e["name"]), html.Td(e["score"])])
+                    for i, e in enumerate(board, 1)
+                ]
+            ),
+        ],
+        className="board",
+    )
+
+
+play_tab = dcc.Tab(
+    label="Play: beat the model",
+    children=[
+        html.Div(
+            id="start-view",
+            className="play",
+            children=[
+                html.H4("Beat the Model"),
+                html.P(
+                    f"{game.ROUNDS} rounds. Each round shows the yield up to a hidden date. "
+                    "Draw the next 12 months. Beat Naive for +100, ARIMA for +150, plus up "
+                    "to +200 for accuracy. Beat every model 3 rounds in a row for x1.5.",
+                    className="hint",
+                ),
+                dcc.Input(
+                    id="player", placeholder="Your name", maxLength=20, debounce=True
+                ),
+                html.Button("Start", id="start-btn", className="btn"),
+                html.H4("High scores"),
+                html.Div(id="board-start"),
+            ],
+        ),
+        html.Div(
+            id="round-view",
+            className="play",
+            hidden=True,
+            children=[
+                html.Div(id="round-head", className="round-head"),
+                dcc.Graph(id="game-fig", config={"displayModeBar": False}),
+                html.Div(
+                    id="draw-controls",
+                    className="controls-row",
+                    children=[
+                        html.Button(
+                            f"Peek ARIMA path (-{game.HINTS['arima']})",
+                            id="hint-arima",
+                            className="btn ghost",
+                        ),
+                        html.Button(
+                            f"Reveal the year (-{game.HINTS['year']})",
+                            id="hint-year",
+                            className="btn ghost",
+                        ),
+                        html.Label("Month-12 value (%)", htmlFor="fallback-y"),
+                        dcc.Input(id="fallback-y", type="number", step=0.1),
+                        html.Button(
+                            "Draw line", id="fallback-btn", className="btn ghost"
+                        ),
+                        html.Button(
+                            "Submit", id="submit-btn", className="btn", disabled=True
+                        ),
+                    ],
+                ),
+                html.Details(
+                    [html.Summary("Data table (free)"), html.Div(id="data-table")]
+                ),
+                html.Div(
+                    id="reveal-panel",
+                    hidden=True,
+                    style={"display": "none"},
+                    children=[
+                        html.Div(id="score-card", className="score-card"),
+                        html.Button(id="next-btn", className="btn"),
+                    ],
+                ),
+            ],
+        ),
+        html.Div(
+            id="end-view",
+            className="play",
+            hidden=True,
+            children=[
+                html.Div(id="end-summary"),
+                html.H4("High scores"),
+                html.Div(id="board-end"),
+                html.Button("Play again", id="again-btn", className="btn"),
+            ],
+        ),
+    ],
+)
+game_stores = [
+    # Game survives a reload within the tab session; high scores survive across visits.
+    dcc.Store(id="game", storage_type="session"),
+    dcc.Store(id="leaderboard", storage_type="local"),
+    dcc.Store(id="user-path"),
+    dcc.Store(id="reveal-data"),
+    dcc.Interval(id="reveal-tick", interval=120, max_intervals=12, disabled=True),
+]
+
 app = Dash(__name__, title="Forecasting Horserace")
 
 tabs = dcc.Tabs(
@@ -540,11 +828,13 @@ tabs = dcc.Tabs(
                 ),
             ],
         ),
+        play_tab,
     ]
 )
 
 app.layout = html.Div(
     [
+        *game_stores,
         html.Header(
             [
                 # Crest from ucd.ie (t4media/crest-ucd.svg). For internal coursework use only.
@@ -675,5 +965,153 @@ def update(n_eval, h, events):
     )
 
 
+@app.callback(
+    Output("game", "data"),
+    Output("leaderboard", "data"),
+    Output("user-path", "data"),
+    Input("start-btn", "n_clicks"),
+    Input("again-btn", "n_clicks"),
+    Input("hint-arima", "n_clicks"),
+    Input("hint-year", "n_clicks"),
+    Input("submit-btn", "n_clicks"),
+    Input("next-btn", "n_clicks"),
+    State("player", "value"),
+    State("user-path", "data"),
+    State("game", "data"),
+    State("leaderboard", "data"),
+    prevent_initial_call=True,
+)
+def play(_start, _again, _h1, _h2, _submit, _next, name, drawn, g, board):
+    trig = ctx.triggered_id
+    if trig in ("start-btn", "again-btn"):
+        g = dict(
+            name=(name or "").strip() or "Anonymous",
+            cutoffs=random.sample(POOL, game.ROUNDS),
+            round=0,
+            phase="draw",
+            hints=[],
+            streak=0,
+            results=[],
+        )
+        return g, no_update, None
+    if not g:
+        raise PreventUpdate
+    if trig.startswith("hint-") and g["phase"] == "draw":
+        hint = trig.removeprefix("hint-")
+        if hint not in g["hints"]:
+            g["hints"].append(hint)
+        return g, no_update, no_update
+    if trig == "submit-btn" and g["phase"] == "draw" and (drawn or {}).get("path"):
+        c = g["cutoffs"][g["round"]]
+        actual = Y.iloc[c + 1 : c + 1 + game.STEPS].to_numpy()
+        res = game.score_round(
+            drawn["path"], actual, GAME_PATHS[c], g["hints"], g["streak"]
+        )
+        g.update(phase="reveal", user=drawn["path"], streak=res["streak"])
+        g["results"].append(res)
+        return g, no_update, no_update
+    if trig == "next-btn" and g["phase"] == "reveal":
+        g.update(round=g["round"] + 1, hints=[])
+        if g["round"] < game.ROUNDS:
+            g["phase"] = "draw"
+            return g, no_update, None
+        g["phase"] = "end"
+        entry = {"name": g["name"], "score": game_total(g)}
+        board = sorted([*(board or []), entry], key=lambda e: -e["score"])[:10]
+        return g, board, None
+    raise PreventUpdate
+
+
+@app.callback(
+    Output("start-view", "hidden"),
+    Output("round-view", "hidden"),
+    Output("end-view", "hidden"),
+    Output("round-head", "children"),
+    Output("game-fig", "figure"),
+    Output("draw-controls", "hidden"),
+    Output("hint-arima", "disabled"),
+    Output("hint-year", "disabled"),
+    Output("data-table", "children"),
+    Output("reveal-panel", "hidden"),
+    Output("score-card", "children"),
+    Output("next-btn", "children"),
+    Output("reveal-data", "data"),
+    Output("reveal-tick", "n_intervals"),
+    Output("reveal-tick", "disabled"),
+    Output("end-summary", "children"),
+    Output("board-start", "children"),
+    Output("board-end", "children"),
+    Input("game", "data"),
+    Input("leaderboard", "data"),
+    State("user-path", "data"),
+)
+def render_game(g, board, drawn):
+    boards = [leaderboard_table(board), leaderboard_table(board)]
+    phase = (g or {}).get("phase", "start")
+    out = [phase != "start", phase not in ("draw", "reveal"), phase != "end"]
+    out += [no_update] * 13
+    if phase == "end":
+        out[15] = html.H3(f"{g['name']}, final score {game_total(g)}")
+    if phase not in ("draw", "reveal"):
+        out[14] = True
+        return out + boards
+    r, c = g["round"], g["cutoffs"][g["round"]]
+    head = f"Round {r + 1} of {game.ROUNDS}. Score {game_total(g)}."
+    if "year" in g["hints"]:
+        head += f" Today is {Y.index[c]:%Y}."
+    recent = Y.iloc[c - 11 : c + 1]
+    table = html.Table(
+        [
+            html.Thead(html.Tr([html.Th("Month"), html.Th("Yield")])),
+            html.Tbody(
+                [
+                    html.Tr([html.Td(i - 11), html.Td(f"{v:.2f}%")])
+                    for i, v in enumerate(recent)
+                ]
+            ),
+        ],
+        className="board",
+    )
+    out[3:12] = [
+        head,
+        game_figure(g, drawn),
+        phase != "draw",
+        "arima" in g["hints"],
+        "year" in g["hints"],
+        table,
+        phase != "reveal",
+        score_card(g["results"][-1], game_total(g)) if phase == "reveal" else [],
+        "Next round" if r + 1 < game.ROUNDS else "See final score",
+    ]
+    if phase == "reveal":
+        dates = Y.index[c : c + game.STEPS + 1]
+        out[12] = {
+            "x": [f"{d:%Y-%m-%d}" for d in dates],
+            "y": Y.iloc[c : c + game.STEPS + 1].tolist(),
+        }
+        out[13:15] = [0, False]
+    else:
+        out[14] = True
+    return out + boards
+
+
+app.clientside_callback(
+    "function(d) { return !(d && d.path); }",
+    Output("submit-btn", "disabled"),
+    Input("user-path", "data"),
+)
+app.clientside_callback(
+    ClientsideFunction("game", "straight"),
+    Output("fallback-y", "className"),
+    Input("fallback-btn", "n_clicks"),
+    prevent_initial_call=True,
+)
+app.clientside_callback(
+    ClientsideFunction("game", "reveal"),
+    Output("reveal-panel", "style"),
+    Input("reveal-tick", "n_intervals"),
+    State("reveal-data", "data"),
+    prevent_initial_call=True,
+)
 if __name__ == "__main__":
     app.run()
