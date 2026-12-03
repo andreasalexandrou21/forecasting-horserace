@@ -7,3 +7,4 @@ venv/
 .claude/
 *.mp4
 .cache/
+.playwright-mcp/
