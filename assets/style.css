@@ -24,6 +24,7 @@ body {
   color: var(--ink);
   /* System stack, same as the charts (app.py FONT): no web-font download. */
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 14px;
   --Dash-Fill-Interactive-Strong: var(--accent);
   --Dash-Fill-Interactive-Weak: var(--bg);
   --Dash-Text-Primary: var(--ink);
@@ -31,7 +32,7 @@ body {
 }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 header {
-  padding: 16px 28px 14px;
+  padding: 12px 24px 10px;
   background: var(--navy);
   border-bottom: 4px solid var(--gold);
   color: #fff;
@@ -39,20 +40,20 @@ header {
   align-items: center;
   gap: 18px;
 }
-header .crest { height: 64px; }
+header .crest { height: 52px; }
 /* team mark after the crest, split by a thin rule so the two marks read as separate */
-header .team-mark { height: 60px; padding-left: 18px; border-left: 1px solid rgba(255, 255, 255, 0.25); }
-header .wordmark { margin: 0 0 6px; color: var(--gold); font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
-header h1 { margin: 0; font-size: 24px; }
-header .team { margin-left: 12px; font-size: 15px; font-weight: 400; color: #d6e2ee; }
-header p { margin: 4px 0 0; color: #d6e2ee; font-size: 14px; }
+header .team-mark { height: 48px; padding-left: 18px; border-left: 1px solid rgba(255, 255, 255, 0.25); }
+header .wordmark { margin: 0 0 4px; color: var(--gold); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+header h1 { margin: 0; font-size: 20px; }
+header .team { margin-left: 12px; font-size: 14px; font-weight: 400; color: #d6e2ee; }
+header p { margin: 4px 0 0; color: #d6e2ee; font-size: 13px; }
 header :focus-visible { outline-color: var(--gold); }
 h3, h4 { color: var(--heading); }
 /* Dash injects its tab CSS later, so one extra class of specificity wins without !important. */
-.tab-container .tab { padding: 10px 16px; font-size: 14px; }
+.tab-container .tab { padding: 9px 14px; font-size: 13.5px; white-space: nowrap; }
 .tab-container .tab--selected { font-weight: 700; color: var(--heading); }
 
-.body { display: grid; grid-template-columns: 300px 1fr; gap: 20px; padding: 20px 28px; }
+.body { display: grid; grid-template-columns: 260px 1fr; gap: 16px; padding: 16px 24px; }
 @media (max-width: 900px) { .body { grid-template-columns: 1fr; padding: 16px; } .sidebar { position: static; } }
 
 .sidebar {
@@ -71,13 +72,19 @@ h3, h4 { color: var(--heading); }
 .hint { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 
 main { min-width: 0; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
 /* accent band as an inset shadow so it follows the rounded corners */
-.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: inset 0 3px 0 var(--accent), var(--shadow); padding: 14px 14px 12px; }
-.kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-.kpi-value { font-size: 28px; font-weight: 700; letter-spacing: -0.01em; margin-top: 4px; font-variant-numeric: tabular-nums; }
-.kpi-note { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
-.spark { height: 36px; margin-top: 6px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: inset 0 3px 0 var(--accent), var(--shadow); padding: 11px 12px 10px; min-width: 0; }
+.kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi-value { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.kpi-note { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.spark { height: 32px !important; margin-top: 6px; overflow: hidden; }
+/* Chart heights. The graphs are responsive, so they track their box on zoom, resize and tab switch.
+   !important because a responsive dcc.Graph writes an inline height: 100%, which collapses to 0 here. */
+#data-fig { height: 400px !important; }
+#race-fig { height: 520px !important; }
+#ratio-fig, #loss-fig { height: 280px !important; }
+#game-fig { height: 400px !important; }
 .tab-content .js-plotly-plot { background: var(--card); border-radius: 0 0 8px 8px; }
 /* Ratio and loss-differential charts side by side, stacked when narrow. */
 .duo { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-top: 12px; }
@@ -110,11 +117,11 @@ main { min-width: 0; }
 /* No browser panning/scrolling while dragging on the chart. */
 #game-fig .nsewdrag { cursor: crosshair; touch-action: none; }
 .play { background: var(--card); border-radius: 0 0 8px 8px; padding: 16px 20px; }
-.controls-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.controls-row { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; margin: 8px 0; }
 .play h4 { margin: 18px 0 8px; }
 .play h4:first-child { margin-top: 4px; }
 .play .board { margin: 4px 0 12px; }
-#player { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; margin-right: 8px; width: 200px; }
+#player { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; width: 220px; max-width: 100%; }
 
 .btn {
   padding: 8px 16px;
@@ -126,7 +133,9 @@ main { min-width: 0; }
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
 }
+.btn:active:not(:disabled) { transform: scale(0.97); }
 .btn:hover:not(:disabled) { background: var(--navy-dark); border-color: var(--navy-dark); }
 .btn.ghost { background: var(--card); color: var(--navy); }
 .btn.ghost:hover:not(:disabled) { background: #eef3f8; color: var(--navy-dark); }
@@ -139,7 +148,7 @@ main { min-width: 0; }
 
 .round-head { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-weight: 600; color: var(--heading); margin-bottom: 4px; }
 .dots { display: inline-flex; gap: 6px; }
-.dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; }
+.dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; transition: background-color 0.3s, border-color 0.3s; }
 .dot.played { background: var(--navy); border-color: var(--navy); }
 .dot.sweep { background: var(--gold); border-color: #c9a400; }
 .dot.current { border-color: var(--navy); }
@@ -153,3 +162,10 @@ main { min-width: 0; }
 .breakdown li:last-child { border-top: none; margin-top: 0; padding-top: 2px; }
 details { margin: 8px 0; font-size: 14px; }
 details summary { cursor: pointer; color: var(--navy); }
+
+/* Transitions: views, tab panels and the score card fade in as they appear. */
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.play:not([hidden]), .tab-content > div, #reveal-panel, .streak { animation: rise 0.25s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

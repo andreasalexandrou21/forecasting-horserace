@@ -79,14 +79,23 @@
   document.addEventListener("pointerdown", (e) => {
     const gd = plotOf(e.target);
     if (!gd || !state(gd)) return;
-    if (toData(gd, e)[0] < 0.5) return; // start strokes in the forecast zone only
-    active = gd;
+    active = gd; // a stroke may start anywhere on the chart; it snaps to month 1
     last = null;
     e.preventDefault();
     move(e);
   }, true);
   document.addEventListener("pointermove", (e) => { if (active) move(e); }, true);
-  document.addEventListener("pointerup", () => { active = null; }, true);
+  document.addEventListener("pointerup", () => {
+    if (!active) return;
+    // Let go early and the line stays flat at the last drawn value up to month 12.
+    const d = active._draw;
+    const lastDrawn = d.vals.reduce((k, v, i) => (v != null ? i : k), -1);
+    if (lastDrawn >= 0 && lastDrawn < N - 1) {
+      d.vals.fill(d.vals[lastDrawn], lastDrawn + 1);
+      render(active);
+    }
+    active = null;
+  }, true);
 
   window.dash_clientside = Object.assign({}, window.dash_clientside, {
     game: {

@@ -179,14 +179,15 @@ def sparkline(s):
     )
     fig.update_layout(
         template="none",
-        height=36,
         margin=dict(l=0, r=0, t=0, b=0),
         xaxis_visible=False,
         yaxis_visible=False,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
     )
-    return dcc.Graph(figure=fig, config={"staticPlot": True}, className="spark")
+    return dcc.Graph(
+        figure=fig, config={"staticPlot": True}, responsive=True, className="spark"
+    )
 
 
 def base_layout(fig, title, subtitle=None):
@@ -204,7 +205,7 @@ def empty_figure(title, message):
         x=0.5, y=0.5, xref="paper", yref="paper", text=message, font_size=13
     )
     return base_layout(fig, title).update_layout(
-        height=300, xaxis_visible=False, yaxis_visible=False
+        xaxis_visible=False, yaxis_visible=False
     )
 
 
@@ -282,7 +283,6 @@ def data_figure(split, show_events):
     return base_layout(fig, None).update_layout(
         showlegend=False,
         margin_t=56,
-        height=420,
         yaxis_title="Yield (% p.a.)",
         yaxis_ticksuffix="%",
     )
@@ -346,7 +346,7 @@ def race_figure(fc, h):
         fig,
         f"{h}-step-ahead forecasts vs actual",
         "Evaluation window. Bottom panel: actual minus forecast, above 0 = forecast too low.",
-    ).update_layout(height=560, showlegend=False, margin_r=72)
+    ).update_layout(showlegend=False, margin_r=72)
 
 
 def ratio_figure(board):
@@ -385,7 +385,6 @@ def ratio_figure(board):
     return base_layout(
         fig, title, "Left of 1 beats the naive random walk"
     ).update_layout(
-        height=300,
         showlegend=False,
         hovermode="closest",
         xaxis_range=[1 - pad, 1 + pad],
@@ -426,7 +425,6 @@ def lossdiff_figure(fc):
     return base_layout(
         fig, title, "Rising = beating naive (squared-error loss, summed)"
     ).update_layout(
-        height=300,
         showlegend=False,
         yaxis_title="pp²",
         yaxis_range=[lo, hi],
@@ -504,7 +502,7 @@ controls = html.Div(
 GAME_PATHS = game.precompute(Y)  # model paths at every playable cutoff, fitted once
 POOL = sorted(GAME_PATHS)
 YOU = "#CC79A7"  # Okabe-Ito pink, unused by any model
-WINDOW = 48  # months of history on the drawing chart, so the 12-month zone stays wide
+WINDOW = 36  # months of history on the drawing chart, so the 12-month zone stays wide
 
 
 def game_total(g):
@@ -550,7 +548,11 @@ def game_figure(g, drawn):
         )
         fig.add_vrect(x0=0.5, x1=12.5, fillcolor=YOU, opacity=0.06, line_width=0)
         fig.add_annotation(
-            x=6.5, y=1, yref="paper", yanchor="bottom", text="Draw the next 12 months"
+            x=6.5,
+            y=1,
+            yref="paper",
+            yanchor="bottom",
+            text="Click and drag here to draw the next 12 months",
         )
         pad = max(1.5, 0.8 * (hist.max() - hist.min()))
         return base_layout(fig, None).update_layout(
@@ -558,7 +560,6 @@ def game_figure(g, drawn):
             dragmode=False,
             hovermode=False,
             showlegend=False,
-            height=440,
             margin_t=40,
             xaxis=dict(
                 range=[x_hist[0] - 0.5, 12.5],
@@ -627,7 +628,15 @@ def game_figure(g, drawn):
         f"{dates[1]:%b %Y} to {dates[-1]:%b %Y}",
         "Around this time: " + ", ".join(events) if events else None,
     ).update_layout(
-        height=440,
+        # Explicit date range: without one, Plotly carries the drawing chart's numeric
+        # range over, rejects it on a date axis and shows Jan 2000 (an empty chart).
+        xaxis=dict(
+            type="date",
+            range=[
+                hist.index[0] - pd.DateOffset(days=15),
+                dates[-1] + pd.DateOffset(days=15),
+            ],
+        ),
         yaxis=dict(range=[min(vals) - pad, max(vals) + pad], ticksuffix="%"),
     )
 
@@ -701,14 +710,23 @@ play_tab = dcc.Tab(
                 html.H4("Beat the Model"),
                 html.P(
                     f"{game.ROUNDS} rounds. Each round shows the yield up to a hidden date. "
-                    "Draw the next 12 months. Beat Naive for +100, ARIMA for +150, plus up "
+                    "Drag across the shaded area to draw the next 12 months; let go early "
+                    "and the line stays flat to the end. Beat Naive for +100, ARIMA for +150, plus up "
                     "to +200 for accuracy. Beat every model 3 rounds in a row for x1.5.",
                     className="hint",
                 ),
-                dcc.Input(
-                    id="player", placeholder="Your name", maxLength=20, debounce=True
+                html.Div(
+                    [
+                        dcc.Input(
+                            id="player",
+                            placeholder="Your name",
+                            maxLength=20,
+                            debounce=True,
+                        ),
+                        html.Button("Start", id="start-btn", className="btn"),
+                    ],
+                    className="controls-row",
                 ),
-                html.Button("Start", id="start-btn", className="btn"),
                 html.H4("High scores"),
                 html.Div(id="board-start"),
             ],
@@ -719,7 +737,9 @@ play_tab = dcc.Tab(
             hidden=True,
             children=[
                 html.Div(id="round-head", className="round-head"),
-                dcc.Graph(id="game-fig", config={"displayModeBar": False}),
+                dcc.Graph(
+                    id="game-fig", config={"displayModeBar": False}, responsive=True
+                ),
                 html.Div(
                     id="draw-controls",
                     className="controls-row",
@@ -787,7 +807,9 @@ tabs = dcc.Tabs(
         dcc.Tab(
             label="Data",
             children=[
-                dcc.Graph(id="data-fig", config={"displaylogo": False}),
+                dcc.Graph(
+                    id="data-fig", config={"displaylogo": False}, responsive=True
+                ),
                 html.P(
                     "July 2015 is missing in the source (Greek bank holiday and capital controls); "
                     "filled by linear interpolation for now, marked on the chart.",
@@ -796,13 +818,23 @@ tabs = dcc.Tabs(
             ],
         ),
         dcc.Tab(
-            label="Mean race: OLS vs ARIMA vs naive",
+            label="Mean race",
             children=[
-                dcc.Graph(id="race-fig", config={"displaylogo": False}),
+                dcc.Graph(
+                    id="race-fig", config={"displaylogo": False}, responsive=True
+                ),
                 html.Div(
                     [
-                        dcc.Graph(id="ratio-fig", config={"displaylogo": False}),
-                        dcc.Graph(id="loss-fig", config={"displaylogo": False}),
+                        dcc.Graph(
+                            id="ratio-fig",
+                            config={"displaylogo": False},
+                            responsive=True,
+                        ),
+                        dcc.Graph(
+                            id="loss-fig",
+                            config={"displaylogo": False},
+                            responsive=True,
+                        ),
                     ],
                     className="duo",
                 ),
@@ -819,7 +851,7 @@ tabs = dcc.Tabs(
             ],
         ),
         dcc.Tab(
-            label="Volatility race: GARCH vs naive",
+            label="Volatility race",
             children=[
                 html.Div(
                     [
