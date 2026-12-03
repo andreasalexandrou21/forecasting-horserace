@@ -1,7 +1,11 @@
 """Forecasting Horserace dashboard. Run: python app.py"""
 
+import hashlib
+import pickle
 from functools import lru_cache
+from pathlib import Path
 
+import pandas as pd
 import plotly.graph_objects as go
 import plotly.io as pio
 from dash import Dash, Input, Output, dcc, html
@@ -19,10 +23,25 @@ Y, FILLED = load_data()
 N = len(Y)
 
 
+CACHE = Path(__file__).parent / ".cache"
+# Results are only reused while the data and horserace.py are unchanged.
+CACHE_KEY = hashlib.md5(
+    pd.util.hash_pandas_object(Y).values.tobytes()
+    + (Path(__file__).parent / "horserace.py").read_bytes()
+).hexdigest()[:12]
+
+
 @lru_cache(maxsize=32)
 def cached_mean_race(n_eval, h):
-    """Avoid refitting ARIMA when only chart options or the theme change."""
-    return run_mean_race(Y, n_eval, h)
+    """Refitting ARIMA at every origin takes seconds, so keep results in memory and on
+    disk: after the first launch the dashboard opens without refitting."""
+    path = CACHE / f"race_{CACHE_KEY}_{n_eval}_{h}.pkl"
+    if path.exists():
+        return pickle.loads(path.read_bytes())
+    result = run_mean_race(Y, n_eval, h)
+    CACHE.mkdir(exist_ok=True)
+    path.write_bytes(pickle.dumps(result))
+    return result
 
 
 # One colour per model everywhere (Okabe-Ito, colourblind-safe). Add OLS/ARIMA/GARCH here.

@@ -6,3 +6,4 @@ venv/
 .idea/
 .claude/
 *.mp4
+.cache/
