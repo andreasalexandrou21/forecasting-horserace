@@ -3,8 +3,8 @@
 FIN41660 Financial Econometrics group project (UCD Smurfit, 2026/27) by **The Trojan Horse Race**. OLS, ARIMA and GARCH
 race to forecast the monthly Greek 10-year government bond yield, against a naive benchmark.
 
-**Status:** initial dashboard for the Wednesday meeting. Data loading, the interactive
-controls and the naive benchmark work; the OLS, ARIMA and GARCH models are not built yet.
+**Status:** data loading, interactive controls, the naive benchmark and a leakage-free
+Box-Jenkins ARIMA race work. OLS and GARCH are not built yet.
 
 ## Run it
 
@@ -73,6 +73,14 @@ first time, right-click it, choose Open, then confirm.
 - The evaluation window is the last *n* months (default 78, about 25%; minimum 60 per the
   brief). The rest is the estimation window.
 - **Naive benchmark:** random walk, the forecast of y(t+h) made at t is y(t).
+- **ARIMA:** the Box-Jenkins workflow in `arima_identify.py` uses the initial estimation
+  sample only. In levels, ARIMA(4,1,0) left fat-tailed residuals (kurtosis 34) and ARCH
+  effects, so following the lecture remedies the model is fitted on 100 x log(yield) with
+  a dummy for March 2020 (COVID). Re-identified on that series: ADF/KPSS give d = 1, and
+  ARIMA(0,1,1) without drift has the lowest BIC with clean Ljung-Box residuals (kurtosis
+  falls to 7.2). That specification is held fixed in the race, coefficients are
+  re-estimated on an expanding window at every forecast origin, and the h-step forecast
+  is converted back to % with exp.
 - **Losses:** RMSE and MAE, plus each model's ratio to the naive loss (below 1 beats naive).
 
 ## Adding a model
