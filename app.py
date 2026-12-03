@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.io as pio
+from plotly.subplots import make_subplots
 from dash import Dash, Input, Output, dcc, html
 
 from horserace import (
@@ -45,51 +46,48 @@ def cached_mean_race(n_eval, h):
 
 
 # One colour per model everywhere (Okabe-Ito, colourblind-safe). Add OLS/ARIMA/GARCH here.
-# "Actual" is drawn in the theme's ink colour so it stays visible in dark mode.
+# All lines are solid: colour plus a direct end-of-line label tells models apart.
 COLORS = {
     "Naive": "#888888",
     "OLS": "#0072B2",
     "ARIMA": "#D55E00",
     "GARCH": "#009E73",
 }
-# Line style as well as colour, so models stay apart without colour vision.
-DASH = {"Actual": "solid", "Naive": "dot", "OLS": "dash", "ARIMA": "dashdot"}
 
-# Chart colours per theme; the matching page colours are in assets/style.css.
-THEMES = {
-    "light": dict(
-        ink="#1f2328",
-        muted="#636c76",
-        grid="#e3e6ea",
-        axis="#9aa1a9",
-        panel="#f6f7f9",
-        active="#dbe4ee",
-        hover="#ffffff",
-    ),
-    "dark": dict(
-        ink="#e6e8eb",
-        muted="#9aa4b0",
-        grid="#2c3540",
-        axis="#5b6672",
-        panel="#222a33",
-        active="#33414f",
-        hover="#1a2027",
-    ),
-}
+# Chart colours; the matching page colours are in assets/style.css.
+T = dict(
+    ink="#1f2328",
+    muted="#636c76",
+    grid="#e3e6ea",
+    axis="#9aa1a9",
+    hover="#ffffff",
+    win="#00703c",
+    lose="#a3361a",
+)
+FONT = '"Segoe UI", system-ui, -apple-system, sans-serif'
+
+
+def color(name):
+    return T["ink"] if name == "Actual" else COLORS.get(name, T["muted"])
 
 
 def make_template(t):
     # Editorial chart style: horizontal grid only, muted ticks, transparent so the card shows through.
     return go.layout.Template(
         layout=dict(
-            font=dict(family="Arial, Helvetica, sans-serif", size=13, color=t["ink"]),
+            font=dict(family=FONT, size=13, color=t["ink"]),
             title=dict(
-                font=dict(size=16), x=0, xanchor="left", xref="paper", pad=dict(b=8)
+                font=dict(size=15, color=t["ink"]),
+                x=0,
+                xanchor="left",
+                xref="paper",
+                pad=dict(b=8),
+                subtitle=dict(font=dict(size=12, color=t["muted"])),
             ),
             colorway=[COLORS[m] for m in ("OLS", "ARIMA", "GARCH")],
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
-            margin=dict(l=56, r=16, t=48, b=40),
+            margin=dict(l=56, r=16, t=64, b=40),
             hovermode="x unified",
             hoverlabel=dict(
                 bgcolor=t["hover"],
@@ -113,6 +111,7 @@ def make_template(t):
                 tickcolor=t["axis"],
                 ticklen=4,
                 tickfont_color=t["muted"],
+                title=dict(font=dict(color=t["muted"], size=12), standoff=8),
                 zeroline=False,
                 automargin=True,
                 showspikes=True,
@@ -137,8 +136,7 @@ def make_template(t):
     )
 
 
-for _name, _t in THEMES.items():
-    pio.templates[f"horserace_{_name}"] = make_template(_t)
+pio.templates["horserace"] = make_template(T)
 
 EVENTS = {
     "2008-09-01": "GFC",
@@ -161,11 +159,9 @@ def kpi(label, value, note="", extra=None):
     )
 
 
-def sparkline(s, th):
+def sparkline(s):
     fig = go.Figure(
-        go.Scatter(
-            x=s.index, y=s, mode="lines", line=dict(width=1.5, color=THEMES[th]["ink"])
-        )
+        go.Scatter(x=s.index, y=s, mode="lines", line=dict(width=1.5, color=T["ink"]))
     )
     fig.update_layout(
         template="none",
@@ -179,51 +175,69 @@ def sparkline(s, th):
     return dcc.Graph(figure=fig, config={"staticPlot": True}, className="spark")
 
 
-def base_layout(fig, title, th):
+def base_layout(fig, title, subtitle=None):
     # uirevision keeps the user's zoom when the controls re-run the callback
-    return fig.update_layout(template=f"horserace_{th}", title=title, uirevision="keep")
+    return fig.update_layout(
+        template="horserace",
+        title=dict(text=title, subtitle_text=subtitle) if title else None,
+        uirevision="keep",
+    )
 
 
-def empty_figure(title, message, th):
+def empty_figure(title, message):
     fig = go.Figure()
     fig.add_annotation(
         x=0.5, y=0.5, xref="paper", yref="paper", text=message, font_size=13
     )
-    return base_layout(fig, title, th).update_layout(
+    return base_layout(fig, title).update_layout(
         height=300, xaxis_visible=False, yaxis_visible=False
     )
 
 
-def data_figure(split, show_events, th):
-    t = THEMES[th]
+def end_labels(fig, ends, span, row=None, gap=0.06):
+    """Label each line at its last point instead of a legend. `ends` maps name ->
+    (x, y); labels closer than `gap` of the axis span are pushed apart so they never stack."""
+    step = span * gap
+    placed = []
+    for name, (x, y) in sorted(ends.items(), key=lambda kv: kv[1][1]):
+        y_lab = max(y, placed[-1] + step) if placed else y
+        placed.append(y_lab)
+        fig.add_annotation(
+            x=x,
+            y=y_lab,
+            text=f"<b>{name}</b>",
+            xanchor="left",
+            xshift=6,
+            font=dict(size=12, color=color(name)),
+            showarrow=False,
+            **({"row": row, "col": 1} if row else {}),
+        )
+
+
+def data_figure(split, show_events):
     fig = go.Figure(
         go.Scatter(
             x=Y.index,
             y=Y,
             name="Greek 10Y yield",
-            line=dict(color=t["ink"], width=2),
+            line=dict(color=T["ink"], width=2),
             hovertemplate="%{y:.2f}%",
         )
     )
+    # Shade what is scored (the evaluation window), not what is fitted.
     fig.add_vrect(
-        x0=Y.index[0],
-        x1=split,
-        # neutral grey: blue would read as the OLS line
-        fillcolor=t["muted"],
-        opacity=0.07,
-        line_width=0,
-        annotation_text="Estimation window",
-        annotation_position="top left",
+        x0=split, x1=Y.index[-1], fillcolor=COLORS["OLS"], opacity=0.06, line_width=0
     )
-    fig.add_vline(x=split, line_dash="dash", line_color=t["axis"])
+    fig.add_vline(x=split, line_color=T["axis"], line_width=1)
     fig.add_annotation(
         x=split,
-        y=1,
+        y=0.97,
         yref="paper",
-        text="Evaluation starts",
-        showarrow=False,
+        text="Evaluation window",
         xanchor="left",
+        xshift=6,
         yanchor="top",
+        font=dict(size=11, color=T["muted"]),
     )
     if len(FILLED):
         fig.add_trace(
@@ -238,130 +252,171 @@ def data_figure(split, show_events, th):
             )
         )
     if show_events:
-        for d, label in EVENTS.items():
+        for i, (d, label) in enumerate(EVENTS.items()):
             # add_vline(annotation_text=...) breaks on date axes, so line and label are separate calls
-            fig.add_vline(x=d, line_dash="dot", line_color=t["axis"], line_width=1)
-            # labels sit above the plot so they never cover the 2012 spike
+            fig.add_vline(x=d, line_dash="dot", line_color=T["grid"], line_width=1)
+            # above the plot, alternating two heights so neighbours never collide
             fig.add_annotation(
                 x=d,
-                y=1,
+                y=1.01 + 0.06 * (i % 2),
                 yref="paper",
                 text=label,
-                showarrow=False,
                 yanchor="bottom",
-                font=dict(size=10, color=t["muted"]),
+                font=dict(size=11, color=T["muted"]),
             )
-    fig.update_xaxes(
-        rangeslider=dict(
-            visible=True,
-            thickness=0.06,
-            bgcolor=t["panel"],
-            bordercolor=t["grid"],
-            borderwidth=1,
-        ),
-        rangeselector=dict(
-            bgcolor=t["panel"],
-            activecolor=t["active"],
-            bordercolor=t["grid"],
-            borderwidth=1,
-            font=dict(size=11, color=t["ink"]),
-            buttons=[
-                dict(count=5, label="5Y", step="year", stepmode="backward"),
-                dict(count=10, label="10Y", step="year", stepmode="backward"),
-                dict(step="all", label="All"),
-            ],
-        ),
-    )
     # page header already names the series; the hint under the chart explains the marker
-    return base_layout(fig, None, th).update_layout(
+    return base_layout(fig, None).update_layout(
         showlegend=False,
-        margin_t=40,
+        margin_t=56,
+        height=420,
         yaxis_title="Yield (% p.a.)",
         yaxis_ticksuffix="%",
     )
 
 
-def race_figure(fc, h, th):
-    fig = go.Figure()
-    for col in fc.columns:
+def race_figure(fc, h):
+    """Top: actual vs forecasts. Bottom: each model's error, so misses are visible
+    month by month instead of hidden in overlapping lagged lines."""
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        row_heights=[0.66, 0.34],
+        vertical_spacing=0.08,
+    )
+    models = [c for c in fc.columns if c != "Actual"]
+    for col in ["Actual", *models]:
         fig.add_trace(
             go.Scatter(
                 x=fc.index,
                 y=fc[col],
                 name=col,
-                line=dict(
-                    color=THEMES[th]["ink"] if col == "Actual" else COLORS.get(col),
-                    dash=DASH.get(col, "dash"),
-                    width=2 if col == "Actual" else 1.5,
-                ),
+                line=dict(color=color(col), width=2.6 if col == "Actual" else 1.4),
                 hovertemplate="%{y:.2f}%",
-            )
+            ),
+            row=1,
+            col=1,
         )
+    for m in models:
+        err = fc["Actual"] - fc[m]
+        fig.add_trace(
+            go.Scatter(
+                x=fc.index,
+                y=err,
+                name=f"{m} error",
+                line=dict(color=color(m), width=1.4),
+                hovertemplate="%{y:+.2f} pp",
+                showlegend=False,
+            ),
+            row=2,
+            col=1,
+        )
+    fig.add_hline(y=0, line_color=T["axis"], line_width=1, row=2, col=1)
+    end_labels(
+        fig,
+        {c: (fc.index[-1], fc[c].iloc[-1]) for c in fc.columns},
+        fc.max().max() - fc.min().min(),
+        row=1,
+    )
+    fig.update_xaxes(showticklabels=False, row=1, col=1)
+    fig.update_xaxes(
+        showspikes=True,
+        spikemode="across",
+        spikethickness=1,
+        spikecolor=T["axis"],
+        unifiedhovertitle_text="<b>%{x|%b %Y}</b>",
+    )
+    fig.update_yaxes(title_text="Yield (% p.a.)", ticksuffix="%", row=1, col=1)
+    fig.update_yaxes(title_text="Error (pp)", row=2, col=1)
     return base_layout(
-        fig, f"{h}-step-ahead forecasts vs actual, evaluation window", th
-    ).update_layout(yaxis_title="Yield (% p.a.)", yaxis_ticksuffix="%")
+        fig,
+        f"{h}-step-ahead forecasts vs actual",
+        "Evaluation window. Bottom panel: actual minus forecast, above 0 = forecast too low.",
+    ).update_layout(height=560, showlegend=False, margin_r=72)
 
 
-def ratio_figure(board, th):
+def ratio_figure(board):
     title = "Who wins: RMSE relative to naive"
     if len(board) < 2:
-        return empty_figure(
-            title, "Appears once OLS or ARIMA is added to horserace.py", th
-        )
-    # Ascending order puts the best model at the top of a horizontal bar chart.
+        return empty_figure(title, "Appears once OLS or ARIMA is added to horserace.py")
+    # Ascending order puts the best model at the top.
     b = board["RMSE ratio"].sort_values(ascending=False)
-    fig = go.Figure(
-        go.Bar(
+    fig = go.Figure()
+    for m, v in b.items():
+        # lollipop: stick from the reference line at 1 to the model's ratio
+        fig.add_trace(
+            go.Scatter(
+                x=[1, v],
+                y=[m, m],
+                mode="lines",
+                line=dict(color=color(m), width=2),
+                hoverinfo="skip",
+            )
+        )
+    fig.add_trace(
+        go.Scatter(
             x=b,
             y=b.index,
-            orientation="h",
-            marker=dict(
-                color=[COLORS.get(m) for m in b.index],
-                cornerradius=3,
-                pattern_shape=["/" if m == "Naive" else "" for m in b.index],
-            ),
-            texttemplate="%{x:.3f}",
-            textposition="outside",
+            mode="markers+text",
+            marker=dict(size=13, color=[color(m) for m in b.index]),
+            text=[f"{v:.3f}" for v in b],
+            textposition=["middle right" if v >= 1 else "middle left" for v in b],
+            textfont=dict(size=12, color=T["ink"]),
             cliponaxis=False,
             hovertemplate="%{y}: %{x:.3f}<extra></extra>",
         )
     )
-    fig.add_vline(x=1, line_dash="dash", line_color=THEMES[th]["axis"])
-    return base_layout(fig, title, th).update_layout(
+    fig.add_vline(x=1, line_color=T["axis"], line_width=1)
+    pad = max(0.05, (b - 1).abs().max() * 1.6)
+    return base_layout(
+        fig, title, "Left of 1 beats the naive random walk"
+    ).update_layout(
         height=300,
+        showlegend=False,
         hovermode="closest",
-        xaxis_title="RMSE ratio (below 1 beats naive)",
+        xaxis_range=[1 - pad, 1 + pad],
+        xaxis_title="RMSE ratio",
         xaxis_showspikes=False,
+        yaxis_showgrid=False,
     )
 
 
-def lossdiff_figure(fc, th):
-    title = "Cumulative gain over naive (rising = winning)"
+def lossdiff_figure(fc):
+    title = "Cumulative gain over naive"
     models = [c for c in fc.columns if c not in ("Actual", "Naive")]
     if not models:
-        return empty_figure(
-            title, "Appears once OLS or ARIMA is added to horserace.py", th
-        )
+        return empty_figure(title, "Appears once OLS or ARIMA is added to horserace.py")
     e_naive = fc["Actual"] - fc["Naive"]
     fig = go.Figure()
+    ends, lo, hi = {}, 0.0, 0.0
     for m in models:
         # Rises while the model beats naive, falls while it loses (the DM-test loss differential, summed).
         d = (e_naive**2 - (fc["Actual"] - fc[m]) ** 2).cumsum()
+        lo, hi = min(lo, d.min()), max(hi, d.max())
+        ends[m] = (d.index[-1], d.iloc[-1])
         fig.add_trace(
             go.Scatter(
                 x=d.index,
                 y=d,
                 name=m,
-                line=dict(color=COLORS.get(m), dash=DASH.get(m, "dash"), width=2),
+                line=dict(color=color(m), width=2),
                 hovertemplate="%{y:+.3f}",
             )
         )
-    fig.add_hline(y=0, line_color=THEMES[th]["axis"])
-    return base_layout(fig, title, th).update_layout(
+    pad = (hi - lo or 1) * 0.15
+    lo, hi = lo - pad, hi + pad
+    fig.add_hrect(y0=0, y1=hi, fillcolor=T["win"], opacity=0.05, line_width=0)
+    fig.add_hrect(y0=lo, y1=0, fillcolor=T["lose"], opacity=0.05, line_width=0)
+    fig.add_hline(y=0, line_color=T["axis"], line_width=1)
+    end_labels(fig, ends, hi - lo)
+    return base_layout(
+        fig, title, "Rising = beating naive (squared-error loss, summed)"
+    ).update_layout(
         height=300,
+        showlegend=False,
         yaxis_title="pp²",
-        # legend inside the plot so it cannot collide with the title
-        legend=dict(x=0.01, xanchor="left", y=0.99, yanchor="top", orientation="v"),
+        yaxis_range=[lo, hi],
+        margin_r=64,
     )
 
 
@@ -520,14 +575,6 @@ app.layout = html.Div(
                         ),
                     ]
                 ),
-                dcc.Checklist(
-                    id="dark",
-                    options=[{"label": "Dark mode", "value": "on"}],
-                    value=[],
-                    persistence=True,
-                    persistence_type="local",
-                    className="theme-toggle",
-                ),
             ]
         ),
         html.Div(
@@ -555,16 +602,6 @@ app.layout = html.Div(
     ]
 )
 
-# Page colours switch instantly in the browser; the charts follow via the server callback below.
-app.clientside_callback(
-    """function(v) {
-        document.documentElement.dataset.theme = v && v.length ? "dark" : "light";
-        return window.dash_clientside.no_update;
-    }""",
-    Output("dark", "className"),
-    Input("dark", "value"),
-)
-
 
 @app.callback(
     Output("kpis", "children"),
@@ -578,10 +615,8 @@ app.clientside_callback(
     Input("n-eval", "value"),
     Input("h", "value"),
     Input("events", "value"),
-    Input("dark", "value"),
 )
-def update(n_eval, h, events, dark):
-    th = "dark" if dark else "light"
+def update(n_eval, h, events):
     try:
         n_eval, h = int(n_eval), int(h)
         fc, board = cached_mean_race(n_eval, h)
@@ -602,7 +637,7 @@ def update(n_eval, h, events, dark):
             "Latest yield",
             f"{Y.iloc[-1]:.2f}%",
             f"{Y.iloc[-1] - Y.iloc[-2]:+.2f} pp vs {Y.index[-2]:%b}, {Y.index[-1]:%b %Y}",
-            sparkline(Y.iloc[-36:], th),
+            sparkline(Y.iloc[-36:]),
         ),
         kpi("Sample", f"{N} months", f"{Y.index[0]:%b %Y} to {Y.index[-1]:%b %Y}"),
         kpi(
@@ -630,10 +665,10 @@ def update(n_eval, h, events, dark):
     )
     return (
         kpis,
-        data_figure(split, bool(events), th),
-        race_figure(fc, h, th),
-        ratio_figure(board, th),
-        lossdiff_figure(fc, th),
+        data_figure(split, bool(events)),
+        race_figure(fc, h),
+        ratio_figure(board),
+        lossdiff_figure(fc),
         scoreboard(board),
         split_text,
         err,
