@@ -1,224 +1,144 @@
 """Box-Jenkins identification of the ARIMA order, on the estimation window only.
 
-Built one step at a time while learning the method (L9, L10). Run: python arima_identify.py
+Follows TA 5 (ARIMA.ipynb). Run: python arima_identify.py
+
+Why logs and a dummy: an ARIMA(4,1,0) on the level of the yield leaves residuals with
+kurtosis 34 (Jarque-Bera p = 0.000) and ARCH effects (p = 0.001). Following L10 s.65
+("check for outliers, consider transformations") and L11 s.10 (dummy for an outlier with
+an economic reason), we model 100 x log(yield), like 100 x log price in TA 5, with a
+dummy for March 2020 (COVID shock: the yield jumped from 1.07% to 1.97%).
 """
 
 import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-from statsmodels.graphics.gofplots import qqplot
+import numpy as np
+import pandas as pd
+from scipy.stats import jarque_bera, kurtosis, skew
 from statsmodels.graphics.tsaplots import plot_acf, plot_pacf
 from statsmodels.stats.diagnostic import acorr_ljungbox, het_arch
-from statsmodels.stats.stattools import jarque_bera
-from statsmodels.tools.sm_exceptions import ConvergenceWarning, InterpolationWarning
 from statsmodels.tsa.arima.model import ARIMA
-from statsmodels.tsa.stattools import acf, adfuller, kpss, pacf
+from statsmodels.tsa.stattools import adfuller, kpss
 
 from horserace import DEFAULT_EVAL, load_data
 
+warnings.filterwarnings("ignore")
 OUT = Path(__file__).parent / "docs" / "arima"
+OUT.mkdir(parents=True, exist_ok=True)
 
 
-def split(y, n_eval=DEFAULT_EVAL):
-    """Step 0: estimation window = everything before the last n_eval months."""
-    return y.iloc[:-n_eval], y.iloc[-n_eval:]
-
-
-def step1_plot(y, est, filled):
-    """Step 1: look at the series in levels before any test."""
-    fig, ax = plt.subplots(figsize=(10, 4))
-    ax.plot(y.index, y, lw=1.2, color="black")
-    ax.axvspan(
-        est.index[0],
-        est.index[-1],
-        color="tab:blue",
-        alpha=0.08,
-        label=f"estimation window ({len(est)} months)",
+def adf_report(series, name, regression="c"):
+    stat, pval, lags, nobs, crit, _ = adfuller(
+        series, regression=regression, autolag="AIC"
     )
-    ax.scatter(
-        filled,
-        y[filled],
-        color="tab:red",
-        zorder=3,
-        s=20,
-        label="interpolated (Jul 2015)",
-    )
-    ax.set(title="Greek 10Y government bond yield, monthly", ylabel="% per annum")
-    ax.legend(loc="upper left")
-    fig.tight_layout()
-    OUT.mkdir(parents=True, exist_ok=True)
-    fig.savefig(OUT / "step1_levels.png", dpi=120)
-
-    # Mean and spread by sub-period: if the series were stationary these would be similar.
-    periods = {
-        "2001-2007": ("2001", "2007"),
-        "2008-2014": ("2008", "2014"),
-        "2015-Apr 2020": ("2015", est.index[-1]),
-    }
-    print(
-        f"Estimation window: {est.index[0]:%b %Y} to {est.index[-1]:%b %Y}, T = {len(est)}"
-    )
-    print(f"{'period':<15}{'mean':>7}{'std':>7}{'min':>7}{'max':>7}")
-    for name, (a, b) in periods.items():
-        s = est[a:b]
-        print(f"{name:<15}{s.mean():7.2f}{s.std():7.2f}{s.min():7.2f}{s.max():7.2f}")
+    print(f"ADF on {name} (regression='{regression}')")
+    print(f"  ADF statistic = {stat:.3f},  p-value = {pval:.4f},  lags used = {lags}")
+    print("  Critical values:", {k: round(v, 2) for k, v in crit.items()})
 
 
-def unit_root_tests(s):
-    """ADF (H0: unit root) and KPSS (H0: stationary), constant only (G2 s.22, s.29).
-
-    Constant, no trend: a yield cannot trend forever. ADF lags chosen by AIC up to 12
-    (monthly rule of thumb, G2 s.25).
-    """
-    (
-        adf_stat,
-        adf_p,
-        adf_lags,
-        *_,
-    ) = adfuller(s, regression="c", maxlag=12, autolag="AIC")
-    with warnings.catch_warnings():
-        # KPSS p-values are read off a table bounded at 0.01 and 0.10.
-        warnings.simplefilter("ignore", InterpolationWarning)
-        kpss_stat, kpss_p, *_ = kpss(s, regression="c", nlags="auto")
-    return adf_stat, adf_p, adf_lags, kpss_stat, kpss_p
+def kpss_report(series, name, regression="c"):
+    stat, pval, lags, crit = kpss(series, regression=regression, nlags="auto")
+    print(f"KPSS on {name} (regression='{regression}')")
+    print(f"  KPSS statistic = {stat:.3f},  p-value = {pval:.3f}")
+    print("  Critical values:", crit)
 
 
-def step2_choose_d(est):
-    """Step 2: test levels, then first differences, until both tests agree on stationarity."""
-    print("\nStep 2: unit-root tests (5% critical values: ADF -2.86, KPSS 0.463)")
-    print(f"{'series':<20}{'ADF':>8}{'p':>8}{'lags':>6}{'KPSS':>8}{'p':>8}  verdict")
-    for name, s in {"levels y": est, "changes dy": est.diff().dropna()}.items():
-        adf, adf_p, lags, kp, kp_p = unit_root_tests(s)
-        # Combined reading, G2 s.34: only "ADF rejects, KPSS does not" is clear stationarity.
-        adf_says = "ADF rejects" if adf_p < 0.05 else "ADF can't reject unit root"
-        kpss_says = "KPSS rejects stationarity" if kp_p < 0.05 else "KPSS can't reject"
-        verdict = f"{adf_says}; {kpss_says}"
-        print(
-            f"{name:<20}{adf:8.2f}{adf_p:8.3f}{lags:6d}{kp:8.3f}{kp_p:8.3f}  {verdict}"
+# Estimation window: everything before the last DEFAULT_EVAL months.
+y, _ = load_data()
+est = y.iloc[:-DEFAULT_EVAL]
+log_y = 100 * np.log(est)  # differences are monthly % changes in the yield
+print(
+    f"Estimation window: {est.index[0]:%b %Y} to {est.index[-1]:%b %Y}, T = {len(est)}"
+)
+
+# Outlier dummy (L11 s.10): 1 in March 2020, 0 otherwise.
+d20m03 = pd.Series(0.0, index=log_y.index, name="D20M03")
+d20m03["2020-03"] = 1.0
+
+# Step 1: the log yield and its ACF/PACF. A slowly decaying ACF suggests a unit root.
+fig, axes = plt.subplots(1, 3, figsize=(18, 4))
+axes[0].plot(log_y)
+axes[0].set_title("100 x log(Greek 10Y yield)")
+plot_acf(log_y, lags=36, ax=axes[1])
+axes[1].set_title("ACF of log y")
+plot_pacf(log_y, lags=36, ax=axes[2], method="ywm")
+axes[2].set_title("PACF of log y")
+fig.savefig(OUT / "step1_levels.png", dpi=120, bbox_inches="tight")
+
+# Step 2: unit-root tests on log y, then on its first difference.
+# Constant only: a yield cannot trend forever.
+print()
+adf_report(log_y, "log yield")
+print()
+kpss_report(log_y, "log yield")
+
+d_log_y = log_y.diff().dropna()  # monthly % change in the yield
+print()
+adf_report(d_log_y, "Delta log yield")
+print()
+kpss_report(d_log_y, "Delta log yield")
+
+# Step 3: the differenced series and its ACF/PACF, to shortlist p and q.
+fig, axes = plt.subplots(1, 3, figsize=(18, 4))
+axes[0].plot(d_log_y)
+axes[0].axhline(d_log_y.mean(), color="red", linestyle="--", label="mean")
+axes[0].set_title("Monthly % change in the yield")
+axes[0].legend()
+plot_acf(d_log_y, lags=24, ax=axes[1])
+plot_pacf(d_log_y, lags=24, ax=axes[2], method="ywm")
+fig.savefig(OUT / "step3_acf_pacf.png", dpi=120, bbox_inches="tight")
+
+print("\nLjung-Box on Delta log yield (H0: white noise)")
+print(acorr_ljungbox(d_log_y, lags=[6, 12, 24]))
+
+# Step 4: fit every ARIMA(p,1,q) with p, q <= 4 (with the dummy) and compare AIC/BIC.
+# No trend: the mean change is about zero, so no drift.
+# LB p = Ljung-Box on the residuals at lag 20: the model must leave white noise.
+results = []
+for p in range(5):
+    for q in range(5):
+        fit = ARIMA(log_y, order=(p, 1, q), exog=d20m03).fit()
+        lb_p = acorr_ljungbox(fit.resid.iloc[1:], lags=[20], model_df=p + q)
+        results.append(
+            {
+                "model": f"ARIMA({p},1,{q})",
+                "AIC": fit.aic,
+                "BIC": fit.bic,
+                "LB p": lb_p["lb_pvalue"].iloc[0],
+            }
         )
-    # Over-differencing signature (G2 s.20, NS s.22): strongly negative lag-1 autocorrelation.
-    print(f"lag-1 autocorrelation of dy: {est.diff().autocorr():.3f}")
 
+ic_table = pd.DataFrame(results).sort_values("BIC").reset_index(drop=True)
+print("\n", ic_table.head(8).round(3))
 
-def step3_acf_pacf(est, nlags=24):
-    """Step 3: ACF and PACF of dy to read off candidate p and q (A-32).
+# Choice: (0,1,1) has the lowest BIC and passes Ljung-Box. (1,1,0) is almost tied.
+arima_011 = ARIMA(log_y, order=(0, 1, 1), exog=d20m03).fit()
+print(arima_011.summary())
 
-    AR(p): PACF cuts off after p. MA(q): ACF cuts off after q. Bands +-1.96/sqrt(T).
-    """
-    dy = est.diff().dropna()
-    fig, axes = plt.subplots(1, 2, figsize=(11, 3.8))
-    plot_acf(dy, lags=nlags, zero=False, ax=axes[0], title="ACF of dy")
-    plot_pacf(dy, lags=nlags, zero=False, ax=axes[1], method="ywm", title="PACF of dy")
-    fig.tight_layout()
-    fig.savefig(OUT / "step3_acf_pacf.png", dpi=120)
+# Step 5: residual diagnostics.
+resid = arima_011.resid.iloc[1:]  # first residual is just the first level
 
-    r = acf(dy, nlags=nlags)
-    p = pacf(dy, nlags=nlags, method="ywm")
-    band = 1.96 / len(dy) ** 0.5
-    print(f"\nStep 3: ACF/PACF of dy, T = {len(dy)}, band +-{band:.3f} (* = outside)")
-    print(f"{'lag':>4}{'ACF':>8}{'PACF':>8}")
-    for k in range(1, nlags + 1):
-        a = "*" if abs(r[k]) > band else " "
-        b = "*" if abs(p[k]) > band else " "
-        print(f"{k:4d}{r[k]:7.3f}{a}{p[k]:7.3f}{b}")
+fig, axes = plt.subplots(1, 3, figsize=(18, 4))
+axes[0].plot(resid)
+axes[0].axhline(0, color="red", linestyle="--")
+axes[0].set_title("Residuals of ARIMA(0,1,1), log y + D20M03")
+plot_acf(resid, lags=24, ax=axes[1])
+axes[1].set_title("ACF of residuals")
+plot_acf(resid**2, lags=24, ax=axes[2])
+axes[2].set_title("ACF of squared residuals")
+fig.savefig(OUT / "step5_residuals.png", dpi=120, bbox_inches="tight")
 
-    # Is there anything to model at all? H0: dy is white noise (B-69, m about 20 monthly).
-    lb = acorr_ljungbox(dy, lags=[6, 12, 24])
-    print("Ljung-Box on dy (H0: no autocorrelation up to lag m):")
-    for m, row in lb.iterrows():
-        print(f"  m = {m:2d}: Q = {row.lb_stat:6.2f}, p = {row.lb_pvalue:.3f}")
+# 1. Ljung-Box: no autocorrelation left (model_df = p + q = 1)
+print("Ljung-Box test")
+print(acorr_ljungbox(resid, lags=[6, 12, 24], model_df=1))
 
+# 2. Jarque-Bera: normality (kurtosis was 34 in levels without the dummy)
+jb_stat, jb_p = jarque_bera(resid)
+print(f"\nJarque-Bera: JB = {jb_stat:.1f}, p-value = {jb_p:.4f}")
+print(f"Kurtosis = {kurtosis(resid, fisher=False):.2f}  (normal = 3)")
+print(f"Skewness = {skew(resid):.2f}  (normal = 0)")
 
-def step4_select(est, max_order=4, m=20, top=8):
-    """Step 4: fit every ARIMA(p,1,q) with p, q <= max_order by ML, rank by AIC and BIC.
-
-    No constant: with d = 1 it would be a drift, and a yield cannot drift forever.
-    Ljung-Box on residuals with m - p - q degrees of freedom (B-69, m about 20 monthly).
-    """
-    rows = []
-    for p in range(max_order + 1):
-        for q in range(max_order + 1):
-            with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always")
-                res = ARIMA(est, order=(p, 1, q)).fit()
-            converged = not any(
-                issubclass(w.category, ConvergenceWarning) for w in caught
-            )
-            lb_p = acorr_ljungbox(res.resid.iloc[1:], lags=[m], model_df=p + q)[
-                "lb_pvalue"
-            ].iloc[0]
-            rows.append((p, q, res.aic, res.bic, lb_p, converged))
-
-    best_aic = min(r[2] for r in rows)
-    best_bic = min(r[3] for r in rows)
-    print(f"\nStep 4: ARIMA(p,1,q), p, q <= {max_order}, ranked by BIC (top {top})")
-    print(f"{'order':<12}{'AIC':>9}{'dAIC':>7}{'BIC':>9}{'dBIC':>7}{'LB p':>8}  note")
-    for p, q, aic, bic, lb_p, ok in sorted(rows, key=lambda r: r[3])[:top]:
-        note = "" if ok else "did not converge"
-        print(
-            f"({p},1,{q}){'':<5}{aic:9.2f}{aic - best_aic:7.2f}{bic:9.2f}"
-            f"{bic - best_bic:7.2f}{lb_p:8.3f}  {note}"
-        )
-    best = min(rows, key=lambda r: r[2])
-    print(
-        f"Best by AIC: ({best[0]},1,{best[1]}), LB p {best[4]:.3f}"
-        f"{'' if best[5] else ', did not converge'}"
-    )
-    rw = next(r for r in rows if r[:2] == (0, 0))
-    print(f"Random walk (0,1,0): BIC {rw[3]:.2f}, residual LB p {rw[4]:.3f}")
-
-
-def step5_diagnose(est, orders=((4, 1, 0), (2, 1, 0)), plot_order=(4, 1, 0)):
-    """Step 5: residual checks on the chosen model and its runner-up (B-69 to B-77).
-
-    Ljung-Box (no autocorrelation left), Jarque-Bera (normal errors), ARCH-LM
-    (constant variance; if rejected, GARCH). First residual dropped: with d = 1 it is
-    just the first level.
-    """
-    print("\nStep 5: residual diagnostics (p-values; small = problem)")
-    print(
-        f"{'order':<10}{'AR roots':>10}{'LB 6':>8}{'LB 12':>8}{'LB 24':>8}"
-        f"{'JB':>8}{'skew':>7}{'kurt':>7}{'ARCH 1':>8}{'ARCH 12':>9}"
-    )
-    for order in orders:
-        res = ARIMA(est, order=order).fit()
-        e = res.resid.iloc[1:]
-        k = order[0] + order[2]
-        lb = acorr_ljungbox(e, lags=[6, 12, 24], model_df=k)["lb_pvalue"]
-        _, jb_p, skew, kurt = jarque_bera(e)
-        arch1 = het_arch(e, nlags=1)[1]
-        arch12 = het_arch(e, nlags=12)[1]
-        # Stationary AR part: all roots outside the unit circle.
-        min_root = min(abs(res.arroots)) if order[0] else float("nan")
-        print(
-            f"{str(order):<10}{min_root:10.2f}"
-            + "".join(f"{v:8.3f}" for v in lb)
-            + f"{jb_p:8.3f}{skew:7.2f}{kurt:7.2f}{arch1:8.3f}{arch12:9.3f}"
-        )
-        if order == plot_order:
-            plot_e, plot_k = e, k
-
-    fig, axes = plt.subplots(2, 2, figsize=(11, 7))
-    axes[0, 0].plot(plot_e.index, plot_e, lw=0.9, color="black")
-    axes[0, 0].axhline(0, color="grey", lw=0.6)
-    axes[0, 0].set(title=f"Residuals, ARIMA{plot_order}", ylabel="pp")
-    plot_acf(plot_e, lags=24, zero=False, ax=axes[0, 1], title="ACF of residuals")
-    plot_acf(
-        plot_e**2, lags=24, zero=False, ax=axes[1, 0], title="ACF of squared residuals"
-    )
-    qqplot(plot_e, line="s", ax=axes[1, 1])
-    axes[1, 1].set_title("Normal QQ plot")
-    fig.tight_layout()
-    fig.savefig(OUT / "step5_residuals.png", dpi=120)
-    print(f"(plot: ARIMA{plot_order}, {plot_k} ARMA parameters)")
-
-
-if __name__ == "__main__":
-    y, filled = load_data()
-    est, _ = split(y)
-    step1_plot(y, est, filled)
-    step2_choose_d(est)
-    step3_acf_pacf(est)
-    step4_select(est)
-    step5_diagnose(est)
+# 3. ARCH-LM: constant variance (if rejected, GARCH)
+lm_stat, lm_p, f_stat, f_p = het_arch(resid, nlags=12)
+print(f"ARCH-LM (12 lags): LM = {lm_stat:.2f}, p-value = {lm_p:.4f}")
