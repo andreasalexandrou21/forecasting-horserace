@@ -1,15 +1,19 @@
 """Reproduce the numbers shown in the app. Run: python reproduce.py"""
 
+import sys
+
 from horserace import (
     DEFAULT_EVAL,
     HORIZONS,
     format_arima_spec,
+    format_ols_spec,
     load_data,
     run_mean_race,
 )
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Δ in the OLS label; Windows pipes default to cp1252
     y, filled = load_data()
     print(
         f"Greek 10Y yield, {y.index[0]:%Y-%m} to {y.index[-1]:%Y-%m}, {len(y)} months; "
@@ -22,5 +26,9 @@ if __name__ == "__main__":
         print(
             f"{format_arima_spec(spec)} fixed by "
             "Box-Jenkins identification; expanding-window coefficient re-estimation"
+        )
+        print(
+            f"{format_ols_spec(board.attrs['ols_spec'])}; lags by BIC on 2001-01..2015-01, "
+            "expanding-window coefficient re-estimation"
         )
         print(board.round(4).to_string())

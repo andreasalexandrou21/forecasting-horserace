@@ -4,14 +4,23 @@ Both app.py and reproduce.py import from here, so the numbers they show match by
 construction (brief, section 6.2). New models go in run_mean_race as extra columns.
 """
 
+from functools import cache
 from pathlib import Path
+import sys
 import warnings
 
 import numpy as np
 import pandas as pd
 from statsmodels.tsa.arima.model import ARIMA
 
+from src.ols import ols_horserace as ols
+
 DATA_PATH = Path(__file__).parent / "data" / "greece_10y_monthly.csv"
+# Regressors for the team OLS. Their script reads data/fred_raw_v2.csv (not committed); M3
+# only needs inflation, Bund and interbank, which are all in fred_raw.csv.
+FRED_PATH = Path(__file__).parent / "data" / "fred_raw.csv"
+OLS_MODEL = "M3_Diff_NoUnemp"  # their pick, with the Expanding window
+OLS_NAMES = {"inflation": "infl", "german_yield": "Bund", "interbank": "interbank"}
 MIN_EVAL = 60  # brief 2.1: at least 60 monthly out-of-sample forecasts
 MIN_EST = 60  # our choice: keep at least 5 years to estimate on
 HORIZONS = (1, 3)  # brief 2.3: h=1 mandatory, h=3 extra credit for monthly data
@@ -132,15 +141,80 @@ def expanding_arima_forecast(y, n_eval, h, spec=None):
     return forecast, spec
 
 
+def load_regressors(y):
+    """Their raw frame (PeriodIndex, their column names) built from fred_raw.csv.
+
+    The yield is the dashboard's y (July 2015 interpolated), so Actual and Naive match
+    ARIMA. vix / manufacturing_growth are NaN: M3 never uses them, build_features needs them.
+    """
+    raw = pd.read_csv(FRED_PATH, parse_dates=["date"], index_col="date")
+    raw = raw.rename(columns={v: k for k, v in ols.SOURCE_COLUMNS.items()})
+    raw = raw.reindex(columns=list(ols.SOURCE_COLUMNS))
+    raw.index = raw.index.to_period("M")
+    raw[ols.Y] = y.to_period("M")
+    raw = raw.loc[ols.TRAIN_START :]
+    raw[ols.DY] = raw[ols.Y].diff()
+    raw["naive"] = raw[ols.Y].shift(1)
+    return raw
+
+
+@cache
+def ols_setup():
+    """Their M3 lag selection by BIC on TRAIN_START..TRAIN_END, run once and held fixed."""
+    raw = load_regressors(load_data()[0])
+    data = ols.build_features(raw, ols.BASE_DIFF_ORDERS)
+    target, variables = ols.MODELS[OLS_MODEL]
+    return raw, data, ols.select_model(OLS_MODEL, target, variables, data)
+
+
+def format_ols_spec(config):
+    """E.g. "OLS: Δy on Δinfl, ΔBund, Δinterbank (t-1), direct h"."""
+    lags = {}
+    for variable, lag in config["terms"]:
+        lags.setdefault(variable, []).append(lag)
+    parts = [
+        f"Δ{OLS_NAMES[v]}" + ("" if ls == [1] else f" (t-{min(ls)}..t-{max(ls)})")
+        for v, ls in lags.items()
+    ]
+    common = " (t-1)" if all(ls == [1] for ls in lags.values()) else ""
+    return f"OLS: Δy on {', '.join(parts)}{common}, direct h"
+
+
+def expanding_ols_forecast(y, n_eval, h):
+    """Direct h-step OLS on their M3 terms, coefficients re-estimated at every origin.
+
+    Target y(t) - y(t-h) on the M3 Δregressors shifted by h-1, so the row for target s
+    holds only values known at its origin s-h. Expanding window from their TRAIN_START,
+    same rows as theirs (complete on every candidate lag). At h=1 this is exactly M3.
+    """
+    raw, data, config = ols_setup()
+    candidates = config["required"][1:]
+    frame = data[candidates].shift(h - 1)
+    frame["target"] = raw[ols.Y] - raw[ols.Y].shift(h)
+    required = ["target", *candidates]
+
+    values = []
+    for month in y.index[-n_eval:].to_period("M"):
+        origin = month - h
+        train = frame.loc[ols.TRAIN_START : origin].dropna(subset=required)
+        fit = ols.make_fitter(train, "target", config["features"]).fit()
+        x = frame.loc[[month], config["features"]]
+        x.insert(0, "const", 1.0)
+        values.append(raw.at[origin, ols.Y] + float(fit.predict(x).iloc[0]))
+    return pd.Series(values, index=y.index[-n_eval:], name="OLS"), config
+
+
 def run_mean_race(y, n_eval, h):
     """Forecasts over the evaluation window and the scoreboard (losses and ratios vs naive)."""
     check_inputs(len(y), n_eval, h)
     arima, arima_spec = expanding_arima_forecast(y, n_eval, h)
+    ols_fc, ols_spec = expanding_ols_forecast(y, n_eval, h)
     fc = pd.DataFrame(
         {
             "Actual": y.iloc[-n_eval:],
             "Naive": naive_forecast(y, n_eval, h),
             "ARIMA": arima,
+            "OLS": ols_fc,
         }
     )
     models = [c for c in fc.columns if c != "Actual"]
@@ -153,10 +227,12 @@ def run_mean_race(y, n_eval, h):
     board["RMSE ratio"] = board["RMSE"] / board.loc["Naive", "RMSE"]
     board["MAE ratio"] = board["MAE"] / board.loc["Naive", "MAE"]
     board.attrs["arima_spec"] = arima_spec
+    board.attrs["ols_spec"] = ols_spec
     return fc, board
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Δ in the OLS label; Windows pipes default to cp1252
     # Self-check: naive forecasts on a known series, and the input guard.
     s = pd.Series(
         [1.0, 2.0, 4.0, 7.0], index=pd.date_range("2020-01-01", periods=4, freq="MS")
@@ -181,4 +257,11 @@ if __name__ == "__main__":
             {"order": (0, 1, 0), "trend": "n", "log": log, "method": "alignment test"},
         )
         assert np.allclose(rw, naive_forecast(y, MIN_EVAL, 1))
-    print("horserace self-check passed (including ARIMA alignment)")
+    # At h=1 the direct OLS is their M3 Expanding forecast, month for month.
+    raw, data, config = ols_setup()
+    mine, _ = expanding_ols_forecast(y, DEFAULT_EVAL, 1)
+    theirs, _ = ols.forecast_model(raw, data, config, mine.index.to_period("M"), None)
+    assert np.allclose(mine.to_numpy(), theirs.to_numpy())
+    assert np.allclose(raw[ols.Y].to_numpy(), y.to_numpy())
+    print(format_ols_spec(config))
+    print("horserace self-check passed (including ARIMA and OLS alignment)")
