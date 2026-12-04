@@ -63,14 +63,13 @@ def cached_mean_race(n_eval, h):
     return result
 
 
-# One colour per model everywhere, from UCD's web palette (blue and rich green stay
-# apart for colourblind viewers; gold only for GARCH, which races on its own chart).
+# One colour per model everywhere (Okabe-Ito, colourblind-safe). Add OLS/ARIMA/GARCH here.
 # All lines are solid: colour plus a direct end-of-line label tells models apart.
 COLORS = {
     "Naive": "#888888",
-    "OLS": "#007DB8",
-    "ARIMA": "#03884A",
-    "GARCH": "#FAD239",
+    "OLS": "#0072B2",
+    "ARIMA": "#D55E00",
+    "GARCH": "#009E73",
 }
 
 # Chart colours; the matching page colours are in assets/style.css.

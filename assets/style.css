@@ -1,6 +1,6 @@
 /* Dash loads everything in assets/ automatically. */
 /* UCD brand colours, taken from the :root tokens of ucd.ie's own stylesheet (Nov 2026).
-   The chart model colours in app.py come from the same UCD palette. */
+   Brand colours stay out of the charts, which use the Okabe-Ito model colours in app.py. */
 :root {
   --bg: #f6f7f9;
   --card: #ffffff;

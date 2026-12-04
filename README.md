@@ -57,7 +57,7 @@ first time, right-click it, choose Open, then confirm.
 | `launcher.pyw`, `loading.html` | App launcher (Windows: Edge; Mac: Chrome or Edge): loading screen, then the dashboard; closing the window stops the server. Log in `%LOCALAPPDATA%\ForecastingHorserace`. |
 | `start.bat` | Runs `launcher.pyw` without a console. |
 | `start.command` | Mac launcher: runs `launcher.pyw` and closes its Terminal window (falls back to the browser without Chrome or Edge). |
-| `assets/style.css` | Dashboard styling (Dash loads it automatically). Page and chart colours are UCD's web palette (navy #004377, blue #007DB8, rich green #03884A, gold #FAD239), from the :root tokens of ucd.ie's stylesheet and the CRAN `unicol` package (UCD's brand guidelines are not public). |
+| `assets/style.css` | Dashboard styling (Dash loads it automatically). |
 | `assets/team-mark.png`, `team-lockup.png`, `favicon.ico` | The Trojan Horse Race logo: header mark, full logo with name, browser/taskbar icon. |
 
 ## Data
