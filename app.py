@@ -29,7 +29,9 @@ from horserace import (
     DEFAULT_EVAL,
     HORIZONS,
     MIN_EVAL,
+    FRED_PATH,
     format_arima_spec,
+    format_ols_spec,
     load_data,
     run_mean_race,
 )
@@ -39,10 +41,12 @@ N = len(Y)
 
 
 CACHE = Path(__file__).parent / ".cache"
-# Results are only reused while the data and horserace.py are unchanged.
+# Results are only reused while the data and the model code are unchanged.
 CACHE_KEY = hashlib.md5(
     pd.util.hash_pandas_object(Y).values.tobytes()
     + (Path(__file__).parent / "horserace.py").read_bytes()
+    + (Path(__file__).parent / "src" / "ols" / "ols_horserace.py").read_bytes()
+    + FRED_PATH.read_bytes()
 ).hexdigest()[:12]
 
 
@@ -525,16 +529,17 @@ def game_figure(g, drawn):
                 line=dict(color=T["ink"], width=2),
             )
         )
-        if "arima" in g["hints"]:
-            fig.add_trace(
-                go.Scatter(
-                    x=list(range(game.STEPS + 1)),
-                    y=[last, *GAME_PATHS[c]["ARIMA"]],
-                    name="ARIMA (hint)",
-                    line=dict(color=COLORS["ARIMA"], width=1.5),
-                    opacity=0.6,
+        for m in ("ARIMA", "OLS"):
+            if m.lower() in g["hints"]:
+                fig.add_trace(
+                    go.Scatter(
+                        x=list(range(game.STEPS + 1)),
+                        y=[last, *GAME_PATHS[c][m].tolist()],
+                        name=f"{m} (hint)",
+                        line=dict(color=COLORS[m], width=1.5),
+                        opacity=0.6,
+                    )
                 )
-            )
         shown = (drawn or {}).get("shown") or []
         fig.add_trace(
             go.Scatter(
@@ -711,8 +716,10 @@ play_tab = dcc.Tab(
                 html.P(
                     f"{game.ROUNDS} rounds. Each round shows the yield up to a hidden date. "
                     "Drag across the shaded area to draw the next 12 months; let go early "
-                    "and the line stays flat to the end. Beat Naive for +100, ARIMA for +150, plus up "
-                    "to +200 for accuracy. Beat every model 3 rounds in a row for x1.5.",
+                    "and the line stays flat to the end. Beat "
+                    + ", ".join(f"{m} for +{p}" for m, p in game.HORSE_POINTS.items())
+                    + " (harder models pay more), plus up to +200 for accuracy. "
+                    "Beat every model 3 rounds in a row for x1.5.",
                     className="hint",
                 ),
                 html.Div(
@@ -747,6 +754,11 @@ play_tab = dcc.Tab(
                         html.Button(
                             f"Peek ARIMA path (-{game.HINTS['arima']})",
                             id="hint-arima",
+                            className="btn ghost",
+                        ),
+                        html.Button(
+                            f"Peek OLS path (-{game.HINTS['ols']})",
+                            id="hint-ols",
                             className="btn ghost",
                         ),
                         html.Button(
@@ -844,8 +856,11 @@ tabs = dcc.Tabs(
                     "Ratio = model loss / naive loss. Below 1 beats the naive random walk. "
                     "Best RMSE marked. ARIMA(0,1,1) on the log yield with a March 2020 dummy "
                     "is identified by the Box-Jenkins procedure on the initial training "
-                    "window, then re-estimated at every forecast origin. OLS and "
-                    "Diebold-Mariano p-values come next.",
+                    "window, then re-estimated at every forecast origin. OLS is Sooraj and "
+                    "Dylan's M3: the change in the yield on lagged changes in inflation, the "
+                    "Bund yield and the interbank rate (lags chosen by BIC on 2001-2015), "
+                    "direct h-step, re-estimated on an expanding window. Diebold-Mariano "
+                    "p-values come next.",
                     className="hint",
                 ),
             ],
@@ -960,6 +975,8 @@ def update(n_eval, h, events):
     arima = board.loc["ARIMA"]
     arima_spec = board.attrs["arima_spec"]
     arima_label = format_arima_spec(arima_spec)
+    ols = board.loc["OLS"]
+    ols_label = format_ols_spec(board.attrs["ols_spec"])
     kpis = [
         kpi(
             "Latest yield",
@@ -983,13 +1000,18 @@ def update(n_eval, h, events):
             f"{arima['RMSE']:.3f} pp",
             f"{arima_label}; ratio {arima['RMSE ratio']:.3f}",
         ),
+        kpi(
+            f"M3 OLS RMSE, h={h}",
+            f"{ols['RMSE']:.3f} pp",
+            f"{ols_label}; ratio {ols['RMSE ratio']:.3f}",
+        ),
     ]
     split_text = (
         f"Pre-evaluation sample: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. "
         f"Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}. "
         f"Initial h={h} forecast origin: {Y.index[N - n_eval - h]:%b %Y}. "
-        f"{arima_label} fixed by Box-Jenkins identification; coefficients re-estimated "
-        f"on an expanding window at every origin."
+        f"{arima_label} fixed by Box-Jenkins identification, OLS lags fixed by BIC; both "
+        f"re-estimate their coefficients on an expanding window at every origin."
     )
     return (
         kpis,
@@ -1010,6 +1032,7 @@ def update(n_eval, h, events):
     Input("start-btn", "n_clicks"),
     Input("again-btn", "n_clicks"),
     Input("hint-arima", "n_clicks"),
+    Input("hint-ols", "n_clicks"),
     Input("hint-year", "n_clicks"),
     Input("submit-btn", "n_clicks"),
     Input("next-btn", "n_clicks"),
@@ -1019,7 +1042,7 @@ def update(n_eval, h, events):
     State("leaderboard", "data"),
     prevent_initial_call=True,
 )
-def play(_start, _again, _h1, _h2, _submit, _next, name, drawn, g, board):
+def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g, board):
     trig = ctx.triggered_id
     if trig in ("start-btn", "again-btn"):
         g = dict(
@@ -1068,6 +1091,7 @@ def play(_start, _again, _h1, _h2, _submit, _next, name, drawn, g, board):
     Output("game-fig", "figure"),
     Output("draw-controls", "hidden"),
     Output("hint-arima", "disabled"),
+    Output("hint-ols", "disabled"),
     Output("hint-year", "disabled"),
     Output("data-table", "children"),
     Output("reveal-panel", "hidden"),
@@ -1087,11 +1111,11 @@ def render_game(g, board, drawn):
     boards = [leaderboard_table(board), leaderboard_table(board)]
     phase = (g or {}).get("phase", "start")
     out = [phase != "start", phase not in ("draw", "reveal"), phase != "end"]
-    out += [no_update] * 13
+    out += [no_update] * 14
     if phase == "end":
-        out[15] = html.H3(f"{g['name']}, final score {game_total(g)}")
+        out[16] = html.H3(f"{g['name']}, final score {game_total(g)}")
     if phase not in ("draw", "reveal"):
-        out[14] = True
+        out[15] = True
         return out + boards
     r, c = g["round"], g["cutoffs"][g["round"]]
     text = f"Round {r + 1} of {game.ROUNDS}. Score {game_total(g)}."
@@ -1138,11 +1162,12 @@ def render_game(g, board, drawn):
         ],
         className="board",
     )
-    out[3:12] = [
+    out[3:13] = [
         head,
         game_figure(g, drawn),
         phase != "draw",
         "arima" in g["hints"],
+        "ols" in g["hints"],
         "year" in g["hints"],
         table,
         phase != "reveal",
@@ -1151,13 +1176,13 @@ def render_game(g, board, drawn):
     ]
     if phase == "reveal":
         dates = Y.index[c : c + game.STEPS + 1]
-        out[12] = {
+        out[13] = {
             "x": [f"{d:%Y-%m-%d}" for d in dates],
             "y": Y.iloc[c : c + game.STEPS + 1].tolist(),
         }
-        out[13:15] = [0, False]
+        out[14:16] = [0, False]
     else:
-        out[14] = True
+        out[15] = True
     return out + boards
 
 

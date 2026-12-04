@@ -180,28 +180,36 @@ def format_ols_spec(config):
     return f"OLS: Δy on {', '.join(parts)}{common}, direct h"
 
 
-def expanding_ols_forecast(y, n_eval, h):
-    """Direct h-step OLS on their M3 terms, coefficients re-estimated at every origin.
-
-    Target y(t) - y(t-h) on the M3 Δregressors shifted by h-1, so the row for target s
-    holds only values known at its origin s-h. Expanding window from their TRAIN_START,
-    same rows as theirs (complete on every candidate lag). At h=1 this is exactly M3.
-    """
+@cache
+def ols_direct_frame(h):
+    """Target y(t) - y(t-h) beside the M3 candidate Δregressors shifted by h-1, so the
+    row for target s holds only values known at its origin s-h. At h=1 this is M3."""
     raw, data, config = ols_setup()
-    candidates = config["required"][1:]
-    frame = data[candidates].shift(h - 1)
+    frame = data[config["required"][1:]].shift(h - 1)
     frame["target"] = raw[ols.Y] - raw[ols.Y].shift(h)
-    required = ["target", *candidates]
+    return frame
 
-    values = []
-    for month in y.index[-n_eval:].to_period("M"):
-        origin = month - h
-        train = frame.loc[ols.TRAIN_START : origin].dropna(subset=required)
-        fit = ols.make_fitter(train, "target", config["features"]).fit()
-        x = frame.loc[[month], config["features"]]
-        x.insert(0, "const", 1.0)
-        values.append(raw.at[origin, ols.Y] + float(fit.predict(x).iloc[0]))
-    return pd.Series(values, index=y.index[-n_eval:], name="OLS"), config
+
+def ols_direct_forecast(origin, h):
+    """Level forecast for origin+h (Periods) from a direct h-step fit on rows up to origin.
+    Expanding window from their TRAIN_START, same rows as theirs (complete on every
+    candidate lag)."""
+    raw, _, config = ols_setup()
+    frame = ols_direct_frame(h)
+    train = frame.loc[ols.TRAIN_START : origin].dropna(
+        subset=["target", *config["required"][1:]]
+    )
+    fit = ols.make_fitter(train, "target", config["features"]).fit()
+    x = frame.loc[[origin + h], config["features"]]
+    x.insert(0, "const", 1.0)
+    return raw.at[origin, ols.Y] + float(fit.predict(x).iloc[0])
+
+
+def expanding_ols_forecast(y, n_eval, h):
+    """Direct h-step OLS on their M3 terms, coefficients re-estimated at every origin."""
+    months = y.index[-n_eval:]
+    values = [ols_direct_forecast(m - h, h) for m in months.to_period("M")]
+    return pd.Series(values, index=months, name="OLS"), ols_setup()[2]
 
 
 def run_mean_race(y, n_eval, h):
@@ -232,7 +240,9 @@ def run_mean_race(y, n_eval, h):
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")  # Δ in the OLS label; Windows pipes default to cp1252
+    sys.stdout.reconfigure(
+        encoding="utf-8"
+    )  # Δ in the OLS label; Windows pipes default to cp1252
     # Self-check: naive forecasts on a known series, and the input guard.
     s = pd.Series(
         [1.0, 2.0, 4.0, 7.0], index=pd.date_range("2020-01-01", periods=4, freq="MS")

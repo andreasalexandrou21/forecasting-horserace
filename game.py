@@ -7,20 +7,30 @@ the game races the same models as the dashboard.
 
 import hashlib
 import pickle
+import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from horserace import BOX_JENKINS_SPEC, MIN_EST, fit_arima, load_data, mae
+from horserace import (
+    BOX_JENKINS_SPEC,
+    FRED_PATH,
+    MIN_EST,
+    expanding_ols_forecast,
+    fit_arima,
+    load_data,
+    mae,
+    ols_direct_forecast,
+)
 
 STEPS = 12  # months the player draws
 ROUNDS = 5
-HORSE_POINTS = {"Naive": 100, "ARIMA": 150, "OLS": 150}  # for beating each model
+HORSE_POINTS = {"Naive": 100}  # for beating each model; precompute adds the rest
 SKILL_MAX = 200  # bonus at zero error, falling to 0 at the best model's error
 STREAK_AFTER = 2  # rounds in a row beating every model before the multiplier kicks in
 STREAK_MULT = 1.5
-HINTS = {"arima": 75, "year": 50}  # cost of each paid hint
+HINTS = {"arima": 75, "ols": 75, "year": 50}  # cost of each paid hint
 
 CACHE = Path(__file__).parent / ".cache"
 
@@ -33,7 +43,8 @@ def game_pool(y):
 
 def model_paths(y, cutoff, spec=None):
     """12-month paths each model forecasts from data up to and including `cutoff`.
-    Same fit as horserace.expanding_arima_forecast, but one fit, all 12 steps."""
+    ARIMA: same fit as horserace.expanding_arima_forecast, one fit, all 12 steps.
+    OLS: direct k-step, one fit per k on rows up to the cutoff."""
     spec = spec or BOX_JENKINS_SPEC
     z = 100 * np.log(y) if spec.get("log") else y
     train = z.iloc[: cutoff + 1]
@@ -45,20 +56,32 @@ def model_paths(y, cutoff, spec=None):
         steps=STEPS, exog=future
     )
     arima = np.exp(fc.to_numpy() / 100) if spec.get("log") else fc.to_numpy()
-    return {"Naive": np.full(STEPS, float(y.iloc[cutoff])), "ARIMA": arima}
+    origin = y.index[cutoff].to_period("M")
+    ols = [ols_direct_forecast(origin, k) for k in range(1, STEPS + 1)]
+    return {
+        "Naive": np.full(STEPS, float(y.iloc[cutoff])),
+        "ARIMA": arima,
+        "OLS": np.array(ols),
+    }
 
 
 def precompute(y):
     """{cutoff: model paths} for the whole pool, cached on disk while the data and
-    the model code are unchanged. A cutoff whose fit fails is dropped from the pool."""
+    the model code are unchanged. A cutoff whose fit fails is dropped from the pool.
+    Also sets HORSE_POINTS from the mean path MAE ratio, so Naive pays 100."""
+    root = Path(__file__).parent
     key = hashlib.md5(
         pd.util.hash_pandas_object(y).values.tobytes()
-        + (Path(__file__).parent / "horserace.py").read_bytes()
+        + (root / "horserace.py").read_bytes()
+        + (root / "src" / "ols" / "ols_horserace.py").read_bytes()
+        + FRED_PATH.read_bytes()
         + Path(__file__).read_bytes()
     ).hexdigest()[:12]
     path = CACHE / f"game_paths_{key}.pkl"
     if path.exists():
-        return pickle.loads(path.read_bytes())
+        paths = pickle.loads(path.read_bytes())
+        HORSE_POINTS.update(horse_points(y, paths))
+        return paths
     paths = {}
     for c in game_pool(y):
         try:
@@ -67,7 +90,22 @@ def precompute(y):
             print(f"game: dropped cutoff {y.index[c]:%Y-%m}: {e}")
     CACHE.mkdir(exist_ok=True)
     path.write_bytes(pickle.dumps(paths))
+    HORSE_POINTS.update(horse_points(y, paths))
     return paths
+
+
+def horse_points(y, paths):
+    """100 / (mean path MAE / naive's), rounded to 5: a model harder to beat pays more."""
+    err = {
+        m: np.mean(
+            [
+                mae(p[m] - y.iloc[c + 1 : c + 1 + STEPS].to_numpy())
+                for c, p in paths.items()
+            ]
+        )
+        for m in next(iter(paths.values()))
+    }
+    return {m: int(5 * round(20 * err["Naive"] / e)) for m, e in err.items()}
 
 
 def score_round(user, actual, models, hints=(), streak=0):
@@ -96,6 +134,7 @@ def score_round(user, actual, models, hints=(), streak=0):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     y, _ = load_data()
     pool = game_pool(y)
     assert pool[0] + 1 == MIN_EST and pool[-1] + STEPS == len(y) - 1
@@ -108,6 +147,15 @@ if __name__ == "__main__":
         rw = model_paths(y, c, {"order": (0, 1, 0), "trend": "n", "log": log})
         assert np.allclose(rw["ARIMA"], p["Naive"])
 
+    assert len(p["OLS"]) == STEPS
+    # The OLS path's first step is the dashboard's h=1 OLS forecast for that month.
+    month = y.index[c + 1]
+    fc, _ = expanding_ols_forecast(y, len(y) - (c + 1), 1)
+    assert np.isclose(p["OLS"][0], fc[month])
+
+    HORSE_POINTS.update(
+        {"Naive": 100, "ARIMA": 150}
+    )  # fixed values for the score tests
     actual = np.zeros(STEPS)
     models = {"Naive": np.full(STEPS, 1.0), "ARIMA": np.full(STEPS, 0.5)}
     # Error 0.25 beats both (MAE 1.0 and 0.5): 100 + 150 + round(200 * 0.5).
@@ -125,5 +173,10 @@ if __name__ == "__main__":
     assert (s["multiplier"], s["total"], s["streak"]) == (1.5, 525, 3)
 
     paths = precompute(y)
-    assert len(paths) >= len(pool) - 5
+    assert len(paths) >= len(pool) - 5 and HORSE_POINTS["Naive"] == 100
+    assert horse_points(y, {c: {"Naive": np.zeros(STEPS), "X": np.zeros(STEPS)}}) == {
+        "Naive": 100,
+        "X": 100,
+    }
+    print(f"points {HORSE_POINTS}")
     print(f"game self-check passed ({len(paths)} of {len(pool)} cutoffs playable)")

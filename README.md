@@ -3,8 +3,9 @@
 FIN41660 Financial Econometrics group project (UCD Smurfit, 2026/27) by **The Trojan Horse Race**. OLS, ARIMA and GARCH
 race to forecast the monthly Greek 10-year government bond yield, against a naive benchmark.
 
-**Status:** data loading, interactive controls, the naive benchmark and a leakage-free
-Box-Jenkins ARIMA race work. OLS and GARCH are not built yet.
+**Status:** data loading, interactive controls, the naive benchmark, a leakage-free
+Box-Jenkins ARIMA race and the M3 OLS race work, in the dashboard and the Beat the Model game.
+GARCH and Diebold-Mariano tests are not built yet.
 
 ## Run it
 
@@ -50,6 +51,8 @@ first time, right-click it, choose Open, then confirm.
 | `horserace.py` | Shared module: data loading, models, losses, scoreboard. The app and `reproduce.py` both import it, so their numbers match. |
 | `app.py` | Dash dashboard. Controls: evaluation window length, horizon (h = 1 or 3). |
 | `reproduce.py` | Standalone script that prints the scoreboard for the default settings. |
+| `game.py` | Beat the Model engine: model paths at every playable cutoff, points, scoring. `python game.py` self-checks it. |
+| `src/ols/` | Sooraj and Dylan's OLS model selection. `horserace.py` calls it read-only. |
 | `fetch_data.py` | Downloads the series from FRED (no API key) into `data/`. |
 | `launcher.pyw`, `loading.html` | App launcher (Windows: Edge; Mac: Chrome or Edge): loading screen, then the dashboard; closing the window stops the server. Log in `%LOCALAPPDATA%\ForecastingHorserace`. |
 | `start.bat` | Runs `launcher.pyw` without a console. |
@@ -67,6 +70,10 @@ first time, right-click it, choose Open, then confirm.
 - **Missing values:** July 2015 is missing in the source (Greek bank holiday and capital
   controls). Currently filled by linear interpolation; to be confirmed by the team.
 - Monthly series, so no non-trading days to handle.
+- **OLS regressors:** inflation, the German 10Y (Bund) and the interbank rate come from
+  `data/fred_raw.csv`. `src/ols` reads `data/fred_raw_v2.csv`, which is not committed;
+  M3 only uses these three columns, which `fred_raw.csv` has, so `horserace.py` builds the
+  frame itself and never calls their `load_data`.
 
 ## Forecasting design (so far)
 
@@ -81,6 +88,23 @@ first time, right-click it, choose Open, then confirm.
   falls to 7.2). That specification is held fixed in the race, coefficients are
   re-estimated on an expanding window at every forecast origin, and the h-step forecast
   is converted back to % with exp.
+- **OLS:** Sooraj and Dylan's `M3_Diff_NoUnemp` with the expanding window: the change in
+  the yield on lagged changes in inflation, the Bund yield and the interbank rate. Their
+  `select_model` picks the lags by BIC on 2001-01..2015-01 (lag 1 for all three), held
+  fixed like the ARIMA order; coefficients are re-estimated on an expanding window from
+  2001-01 at every origin. For h > 1 the model is direct: y(t) - y(t-h) on the same
+  regressors shifted by h-1, so only data known at the origin enters. At h = 1 this equals
+  their `forecast_model` output month for month (asserted in `horserace.py`).
+  At the default 78 months: h=1 RMSE ratio 1.083, MAE ratio 1.112; h=3 RMSE ratio 1.030,
+  MAE ratio 1.090. It does not beat naive.
+- **OLS gotchas:** their own run gives an RMSE ratio of 1.077 at 78 months, not 1.083,
+  because they leave July 2015 missing (dropping 2 training rows) while the dashboard uses
+  the interpolated value so Actual and Naive match ARIMA. If the window slider puts the
+  evaluation start before 2015-01 (more than about 141 months), the lag choice used data
+  from inside the evaluation window: the same fixed-specification look-ahead as ARIMA's order.
+- **Game points:** beating a model pays 100 / (its mean 12-month path MAE / naive's),
+  rounded to 5, over every playable cutoff, so Naive pays 100 and a harder model pays more.
+  Currently Naive 100, ARIMA 100, OLS 95.
 - **Losses:** RMSE and MAE, plus each model's ratio to the naive loss (below 1 beats naive).
 
 ## Adding a model
