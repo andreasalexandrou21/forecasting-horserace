@@ -8,3 +8,5 @@ venv/
 *.mp4
 src/.DS_Store
 .gitignore
+.cache/
+.playwright-mcp/
