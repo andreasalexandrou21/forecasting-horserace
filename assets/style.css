@@ -83,7 +83,8 @@ main { min-width: 0; }
    !important because a responsive dcc.Graph writes an inline height: 100%, which collapses to 0 here. */
 #data-fig { height: 400px !important; }
 #race-fig { height: 520px !important; }
-#ratio-fig, #loss-fig { height: 280px !important; }
+#ratio-fig, #loss-fig, #vol-loss-fig { height: 280px !important; }
+#vol-fig { height: 460px !important; }
 #game-fig { height: 400px !important; }
 .tab-content .js-plotly-plot { background: var(--card); border-radius: 0 0 8px 8px; }
 /* Ratio and loss-differential charts side by side, stacked when narrow. */
