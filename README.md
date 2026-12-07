@@ -5,7 +5,8 @@ race to forecast the monthly Greek 10-year government bond yield, against a naiv
 
 **Status:** data loading, interactive controls, the naive benchmark, a leakage-free
 Box-Jenkins ARIMA race and the M3 OLS race work, in the dashboard and the Beat the Model game.
-GARCH and Diebold-Mariano tests are not built yet.
+The volatility race (ARIMA-GARCH(1,1)-t vs a rolling 60-month variance, with Diebold-Mariano
+tests) is in the dashboard and `reproduce.py`. Diebold-Mariano tests for the mean race are not built yet.
 
 ## Run it
 
@@ -51,6 +52,7 @@ first time, right-click it, choose Open, then confirm.
 | `horserace.py` | Shared module: data loading, models, losses, scoreboard. The app and `reproduce.py` both import it, so their numbers match. |
 | `app.py` | Dash dashboard. Controls: evaluation window length, horizon (h = 1 or 3). |
 | `reproduce.py` | Standalone script that prints the scoreboard for the default settings. |
+| `garch_identify.py` | GARCH identification on the estimation window, following the TA 5 notebook: stylised facts, ARCH-LM, ARCH/GARCH/t/GJR/EGARCH on AIC, diagnostics. Picks GARCH(1,1)-t. Figures in `docs/garch/`. |
 | `game.py` | Beat the Model engine: model paths at every playable cutoff, points, scoring. `python game.py` self-checks it. |
 | `src/ols/` | Sooraj and Dylan's OLS model selection. `horserace.py` calls it read-only. |
 | `fetch_data.py` | Downloads the series from FRED (no API key) into `data/`. |
@@ -102,6 +104,19 @@ first time, right-click it, choose Open, then confirm.
   the interpolated value so Actual and Naive match ARIMA. If the window slider puts the
   evaluation start before 2015-01 (more than about 141 months), the lag choice used data
   from inside the evaluation window: the same fixed-specification look-ahead as ARIMA's order.
+- **GARCH (volatility race):** GARCH forecasts the variance, not the yield, so it races
+  separately (brief 2.2). Two steps, because `arch` cannot fit an MA term: at every origin
+  the ARIMA(0,1,1) above is refitted on the log yield, then a zero-mean GARCH(1,1) with
+  Student-t errors (picked by `garch_identify.py`) is fitted to its residuals. Units:
+  (% monthly change in the yield)². At h=3 every forecast is the cumulative variance of
+  the next three months. **Proxy:** the squared one-step ARIMA forecast errors, summed
+  over the horizon, each from a fit at its own origin. **Benchmark:** mean of the last 60
+  squared residuals (times h). **Losses:** QLIKE and RMSE on the variance, as ratios to the
+  benchmark, and Diebold-Mariano p-values (Newey-West variance with max(h-1, 1) lags, HLN
+  correction, t(n-1)). At the default 78 months: h=1 QLIKE ratio 0.760 (DM p < 0.001),
+  RMSE ratio 0.906 (p 0.044); h=3 QLIKE ratio 0.594 (p 0.006), RMSE ratio 0.952 (p 0.023).
+  GARCH wins. Windows over about 80 months include March 2020, whose proxy is huge
+  (about 4300) because the COVID dummy is not yet known at its origin.
 - **Game points:** beating a model pays 100 / (its mean 12-month path MAE / naive's),
   rounded to 5, over every playable cutoff, so Naive pays 100 and a harder model pays more.
   Currently Naive 100, ARIMA 100, OLS 95.

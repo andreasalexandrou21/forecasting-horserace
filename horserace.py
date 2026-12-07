@@ -11,6 +11,8 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from arch import arch_model
+from scipy import stats
 from statsmodels.tsa.arima.model import ARIMA
 
 from src.ols import ols_horserace as ols
@@ -239,6 +241,98 @@ def run_mean_race(y, n_eval, h):
     return fc, board
 
 
+# Volatility race (brief 2.2, 2.4). Units: variance of the monthly change in 100 x log(yield),
+# i.e. (% change)^2, the scale the ARIMA residuals live on.
+GARCH_LABEL = "ARIMA-GARCH(1,1)-t"
+VOL_BENCH = "Rolling 60m"
+ROLL = 60
+
+
+def qlike(f, proxy):
+    """QLIKE loss (L12 s.19): zero when the forecast equals the proxy, robust to proxy noise."""
+    return proxy / f - np.log(proxy / f) - 1
+
+
+def dm_test(loss_a, loss_b, h):
+    """Diebold-Mariano on d = loss_a - loss_b with a Newey-West variance (max(h-1, 1) lags)
+    and the Harvey-Leybourne-Newbold small-sample correction, t(n-1) p-value (two-sided).
+    Negative statistic = model a has the lower loss."""
+    d = np.asarray(loss_a) - np.asarray(loss_b)
+    n, lags = len(d), max(h - 1, 1)
+    e = d - d.mean()
+    v = np.sum(e**2) / n + 2 * sum(
+        (1 - j / (lags + 1)) * np.sum(e[j:] * e[:-j]) / n for j in range(1, lags + 1)
+    )
+    hln = np.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
+    stat = hln * d.mean() / np.sqrt(v / n)
+    return float(stat), float(2 * stats.t.sf(abs(stat), n - 1))
+
+
+def arima_garch_origin(z, origin, h, spec=None):
+    """Fit ARIMA on z up to origin (as in the mean race), then a zero-mean GARCH(1,1)-t on
+    its residuals. Returns the one-step ARIMA error at origin+1 (nan past the sample), the
+    cumulative h-step GARCH variance and the residuals (two-step: `arch` has no MA term)."""
+    spec = spec or BOX_JENKINS_SPEC
+    train = z.iloc[: origin + 1]
+    exog = future = None
+    if spec.get("dummy") and train.index[-1] >= pd.Timestamp(spec["dummy"]):
+        exog = (train.index == spec["dummy"]).astype(float)
+        future = np.zeros(1)
+    fit = fit_arima(train, spec["order"], spec["trend"], exog)
+    err = (
+        float(z.iloc[origin + 1] - fit.forecast(steps=1, exog=future).iloc[0])
+        if origin + 1 < len(z)
+        else np.nan
+    )
+    u = fit.resid.iloc[1:]  # the first residual is just the first level
+    garch = arch_model(u, mean="Zero", vol="GARCH", p=1, q=1, dist="t").fit(disp="off")
+    var = float(garch.forecast(horizon=h).variance.iloc[-1].sum())
+    return err, var, u
+
+
+def run_vol_race(y, n_eval, h):
+    """Variance forecasts for the evaluation targets and the scoreboard (ratios vs rolling 60m).
+
+    Target s, origin s-h. Forecast: the GARCH variance of the next h innovations, summed
+    (cumulative variance of the h-step change). Proxy: the realised sum of the squared one-step
+    ARIMA forecast errors over s-h+1..s, each from a fit at its own origin (so leakage-free).
+    Benchmark: mean of the last 60 squared residuals, times h.
+    """
+    check_inputs(len(y), n_eval, h)
+    z = 100 * np.log(y)
+    first = len(y) - n_eval
+    err, garch, bench = {}, {}, {}
+    # One-step errors are needed from first-h+1, GARCH forecasts at origins first-h..len-1-h.
+    for origin in range(first - h, len(y) - 1):
+        err[origin + 1], var, u = arima_garch_origin(z, origin, h)
+        if origin + h < len(y):
+            garch[origin + h] = var
+            bench[origin + h] = h * float(np.mean(u.iloc[-ROLL:] ** 2))
+    targets = range(first, len(y))
+    sq = pd.Series(err) ** 2
+    fc = pd.DataFrame(
+        {
+            "Proxy": [sq.loc[s - h + 1 : s].sum() for s in targets],
+            VOL_BENCH: [bench[s] for s in targets],
+            "GARCH": [garch[s] for s in targets],
+        },
+        index=y.index[first:],
+    )
+    rows = {}
+    for m in (VOL_BENCH, "GARCH"):
+        rows[m] = {
+            "QLIKE": float(qlike(fc[m], fc["Proxy"]).mean()),
+            "RMSE": rmse(fc["Proxy"] - fc[m]),
+        }
+    board = pd.DataFrame(rows).T
+    board["QLIKE ratio"] = board["QLIKE"] / board.loc[VOL_BENCH, "QLIKE"]
+    board["RMSE ratio"] = board["RMSE"] / board.loc[VOL_BENCH, "RMSE"]
+    ql_b, sq_b = qlike(fc[VOL_BENCH], fc["Proxy"]), (fc["Proxy"] - fc[VOL_BENCH]) ** 2
+    board["DM p QLIKE"] = [np.nan, dm_test(qlike(fc["GARCH"], fc["Proxy"]), ql_b, h)[1]]
+    board["DM p RMSE"] = [np.nan, dm_test((fc["Proxy"] - fc["GARCH"]) ** 2, sq_b, h)[1]]
+    return fc, board
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(
         encoding="utf-8"
@@ -273,5 +367,10 @@ if __name__ == "__main__":
     theirs, _ = ols.forecast_model(raw, data, config, mine.index.to_period("M"), None)
     assert np.allclose(mine.to_numpy(), theirs.to_numpy())
     assert np.allclose(raw[ols.Y].to_numpy(), y.to_numpy())
+    assert qlike(np.array([2.0]), np.array([2.0]))[0] == 0
+    rng = np.random.default_rng(0)
+    a, b = rng.normal(size=200) ** 2, rng.normal(size=200) ** 2
+    stat, p = dm_test(a, b + 1, 3)  # a has the lower loss: negative and significant
+    assert stat < 0 and p < 0.01 and dm_test(a, b, 1)[1] > 0.05
     print(format_ols_spec(config))
     print("horserace self-check passed (including ARIMA and OLS alignment)")
