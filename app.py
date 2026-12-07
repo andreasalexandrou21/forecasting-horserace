@@ -1,6 +1,9 @@
 """Forecasting Horserace dashboard. Run: python app.py"""
 
 import hashlib
+import os
+import sqlite3
+from contextlib import closing
 import random
 import pickle
 from functools import lru_cache
@@ -473,7 +476,13 @@ def vol_figure(fc, h):
         f"Variance forecasts vs realised, {what}",
         "Dots: squared one-step ARIMA errors (summed over the horizon). "
         "Units: (% change in the yield)², log scale.",
-    ).update_layout(yaxis_type="log", yaxis_title="Variance", legend_title_text="")
+    ).update_layout(
+        yaxis_type="log",
+        yaxis_title="Variance",
+        legend_title_text="",
+        # under the plot: above it, the legend collides with the title on phones
+        legend=dict(x=0, xanchor="left", y=-0.1, yanchor="top"),
+    )
 
 
 def vol_loss_figure(fc):
@@ -526,9 +535,10 @@ def scoreboard(board, best_col="RMSE"):
     return html.Table([html.Thead(head), html.Tbody(rows)], className="board")
 
 
-controls = html.Div(
+# A <details> so phones can fold the controls away; style.css keeps it open on wide screens.
+controls = html.Details(
     [
-        html.H3("Controls"),
+        html.Summary(html.H3("Controls")),
         html.Label("Evaluation window (months)", htmlFor="n-eval"),
         dcc.Slider(
             id="n-eval",
@@ -620,11 +630,12 @@ def game_figure(g, drawn):
         )
         fig.add_vrect(x0=0.5, x1=12.5, fillcolor=YOU, opacity=0.06, line_width=0)
         fig.add_annotation(
-            x=6.5,
+            x=12.5,
+            xanchor="right",  # grows leftward, so it is not clipped on phones
             y=1,
             yref="paper",
             yanchor="bottom",
-            text="Click and drag here to draw the next 12 months",
+            text="Drag here to draw the next 12 months",
         )
         pad = max(1.5, 0.8 * (hist.max() - hist.min()))
         return base_layout(fig, None).update_layout(
@@ -755,6 +766,31 @@ def score_card(res, total):
     ]
 
 
+# Shared high scores: one SQLite file for every visitor (a Railway volume when deployed).
+DB = Path(os.environ.get("LEADERBOARD_DB", Path(__file__).parent / "leaderboard.db"))
+
+
+def db():
+    return closing(sqlite3.connect(DB))
+
+
+with db() as con, con:
+    if os.environ.get("LEADERBOARD_RESET") == "1":
+        con.execute("DROP TABLE IF EXISTS scores")
+    con.execute("CREATE TABLE IF NOT EXISTS scores (name TEXT, score INTEGER)")
+
+
+def top_scores():
+    with db() as con:
+        rows = con.execute("SELECT name, score FROM scores ORDER BY score DESC LIMIT 10")
+        return [{"name": n, "score": sc} for n, sc in rows]
+
+
+def add_score(name, score):
+    with db() as con, con:
+        con.execute("INSERT INTO scores VALUES (?, ?)", (name, score))
+
+
 def leaderboard_table(board):
     if not board:
         return html.P("No scores yet. Be the first.", className="hint")
@@ -871,18 +907,21 @@ play_tab = dcc.Tab(
     ],
 )
 game_stores = [
-    # Game survives a reload within the tab session; high scores survive across visits.
+    # Game survives a reload within the tab session; the scores live in the database and this
+    # store only signals that the board changed.
     dcc.Store(id="game", storage_type="session"),
-    dcc.Store(id="leaderboard", storage_type="local"),
+    dcc.Store(id="leaderboard"),
     dcc.Store(id="user-path"),
     dcc.Store(id="reveal-data"),
     dcc.Interval(id="reveal-tick", interval=120, max_intervals=12, disabled=True),
 ]
 
 app = Dash(__name__, title="Forecasting Horserace")
+server = app.server  # gunicorn entry point: gunicorn app:server
 
 tabs = dcc.Tabs(
-    [
+    mobile_breakpoint=0,  # keep one row of tabs on phones; style.css lets it scroll sideways
+    children=[
         dcc.Tab(
             label="Data",
             children=[
@@ -1121,14 +1160,13 @@ def update(n_eval, h, events):
     State("player", "value"),
     State("user-path", "data"),
     State("game", "data"),
-    State("leaderboard", "data"),
     prevent_initial_call=True,
 )
-def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g, board):
+def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g):
     trig = ctx.triggered_id
     if trig in ("start-btn", "again-btn"):
         g = dict(
-            name=(name or "").strip() or "Anonymous",
+            name=(name or "").strip()[:20] or "Anonymous",
             cutoffs=random.sample(POOL, game.ROUNDS),
             round=0,
             phase="draw",
@@ -1159,9 +1197,8 @@ def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g, board):
             g["phase"] = "draw"
             return g, no_update, None
         g["phase"] = "end"
-        entry = {"name": g["name"], "score": game_total(g)}
-        board = sorted([*(board or []), entry], key=lambda e: -e["score"])[:10]
-        return g, board, None
+        add_score(g["name"], game_total(g))
+        return g, top_scores(), None
     raise PreventUpdate
 
 
@@ -1189,7 +1226,8 @@ def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g, board):
     Input("leaderboard", "data"),
     State("user-path", "data"),
 )
-def render_game(g, board, drawn):
+def render_game(g, _changed, drawn):
+    board = top_scores()
     boards = [leaderboard_table(board), leaderboard_table(board)]
     phase = (g or {}).get("phase", "start")
     out = [phase != "start", phase not in ("draw", "reveal"), phase != "end"]

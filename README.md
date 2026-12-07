@@ -45,6 +45,18 @@ window closes itself, and closing the app window stops everything (log in
 dashboard in your browser instead; close its Terminal window to stop it. If macOS blocks it the
 first time, right-click it, choose Open, then confirm.
 
+## Live demo
+
+https://dashboard-production-c3cfca76.up.railway.app
+
+Hosted on Railway from the `Dockerfile`. The image build pre-computes every race window and
+the game paths into `.cache/`, so the live app never refits on a visit. Game high scores are
+shared by all visitors in a SQLite file on a Railway volume (`LEADERBOARD_DB=/data/leaderboard.db`);
+run locally, they go to `leaderboard.db` in the repo folder.
+
+Deploys are manual, from a logged-in Railway CLI in the repo folder: `railway up`. To wipe the
+high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
+
 ## Files
 
 | File | What it does |
