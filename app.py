@@ -30,10 +30,14 @@ from horserace import (
     HORIZONS,
     MIN_EVAL,
     FRED_PATH,
+    GARCH_LABEL,
+    VOL_BENCH,
     format_arima_spec,
     format_ols_spec,
     load_data,
+    qlike,
     run_mean_race,
+    run_vol_race,
 )
 
 Y, FILLED = load_data()
@@ -50,14 +54,17 @@ CACHE_KEY = hashlib.md5(
 ).hexdigest()[:12]
 
 
-@lru_cache(maxsize=32)
-def cached_mean_race(n_eval, h):
-    """Refitting ARIMA at every origin takes seconds, so keep results in memory and on
-    disk: after the first launch the dashboard opens without refitting."""
-    path = CACHE / f"race_{CACHE_KEY}_{n_eval}_{h}.pkl"
+RACES = {"race": run_mean_race, "vol": run_vol_race}
+
+
+@lru_cache(maxsize=64)
+def cached_race(kind, n_eval, h):
+    """Refitting ARIMA (and GARCH) at every origin takes seconds, so keep results in memory
+    and on disk: after the first launch the dashboard opens without refitting."""
+    path = CACHE / f"{kind}_{CACHE_KEY}_{n_eval}_{h}.pkl"
     if path.exists():
         return pickle.loads(path.read_bytes())
-    result = run_mean_race(Y, n_eval, h)
+    result = RACES[kind](Y, n_eval, h)
     CACHE.mkdir(exist_ok=True)
     path.write_bytes(pickle.dumps(result))
     return result
@@ -70,6 +77,7 @@ COLORS = {
     "OLS": "#0072B2",
     "ARIMA": "#D55E00",
     "GARCH": "#009E73",
+    VOL_BENCH: "#888888",
 }
 
 # Chart colours; the matching page colours are in assets/style.css.
@@ -86,7 +94,7 @@ FONT = '"Segoe UI", system-ui, -apple-system, sans-serif'
 
 
 def color(name):
-    return T["ink"] if name == "Actual" else COLORS.get(name, T["muted"])
+    return T["ink"] if name in ("Actual", "Proxy") else COLORS.get(name, T["muted"])
 
 
 def make_template(t):
@@ -436,8 +444,67 @@ def lossdiff_figure(fc):
     )
 
 
-def scoreboard(board):
-    best = board["RMSE"].idxmin()
+def vol_figure(fc, h):
+    """Variance forecasts vs the realised proxy. Log axis: the proxy spans four orders of
+    magnitude, so on a linear axis the forecasts would be a flat line at the bottom."""
+    fig = go.Figure(
+        go.Scatter(
+            x=fc.index,
+            y=fc["Proxy"],
+            name="Proxy",
+            mode="markers",
+            marker=dict(color=T["ink"], size=5, opacity=0.6),
+            hovertemplate="%{y:.1f}",
+        )
+    )
+    for m in (VOL_BENCH, "GARCH"):
+        fig.add_trace(
+            go.Scatter(
+                x=fc.index,
+                y=fc[m],
+                name=GARCH_LABEL if m == "GARCH" else m,
+                line=dict(color=color(m), width=2),
+                hovertemplate="%{y:.1f}",
+            )
+        )
+    what = "next month" if h == 1 else f"next {h} months, cumulative"
+    return base_layout(
+        fig,
+        f"Variance forecasts vs realised, {what}",
+        "Dots: squared one-step ARIMA errors (summed over the horizon). "
+        "Units: (% change in the yield)², log scale.",
+    ).update_layout(yaxis_type="log", yaxis_title="Variance", legend_title_text="")
+
+
+def vol_loss_figure(fc):
+    d = (qlike(fc[VOL_BENCH], fc["Proxy"]) - qlike(fc["GARCH"], fc["Proxy"])).cumsum()
+    lo, hi = min(0.0, d.min()), max(0.0, d.max())
+    pad = (hi - lo or 1) * 0.15
+    lo, hi = lo - pad, hi + pad
+    fig = go.Figure(
+        go.Scatter(
+            x=d.index,
+            y=d,
+            name="GARCH",
+            line=dict(color=color("GARCH"), width=2),
+            hovertemplate="%{y:+.2f}",
+        )
+    )
+    fig.add_hrect(y0=0, y1=hi, fillcolor=T["win"], opacity=0.05, line_width=0)
+    fig.add_hrect(y0=lo, y1=0, fillcolor=T["lose"], opacity=0.05, line_width=0)
+    fig.add_hline(y=0, line_color=T["axis"], line_width=1)
+    end_labels(fig, {"GARCH": (d.index[-1], d.iloc[-1])}, hi - lo)
+    return base_layout(
+        fig,
+        f"Cumulative QLIKE gain over {VOL_BENCH.lower()}",
+        "Rising = GARCH beating the rolling variance (the DM loss differential, summed)",
+    ).update_layout(
+        showlegend=False, yaxis_title="QLIKE", yaxis_range=[lo, hi], margin_r=64
+    )
+
+
+def scoreboard(board, best_col="RMSE"):
+    best = board[best_col].idxmin()
     head = html.Tr([html.Th("Model")] + [html.Th(c) for c in board.columns])
     rows = [
         html.Tr(
@@ -445,7 +512,7 @@ def scoreboard(board):
             + [
                 # ratio cells coloured next to the number: below 1 beats naive
                 html.Td(
-                    f"{v:.3f}",
+                    "" if pd.isna(v) else f"{v:.3f}",
                     className=("win" if v < 1 else "lose" if v > 1 else "")
                     if "ratio" in c
                     else "",
@@ -868,16 +935,24 @@ tabs = dcc.Tabs(
         dcc.Tab(
             label="Volatility race",
             children=[
-                html.Div(
-                    [
-                        html.H4("Not built yet"),
-                        html.P(
-                            "GARCH forecasts the conditional variance, so it races separately: "
-                            "variance forecasts vs a realised-variance proxy, scored with RMSE on the variance and QLIKE. "
-                            "To decide on Wednesday: the variance proxy for monthly data and the naive variance benchmark."
-                        ),
-                    ],
-                    className="placeholder",
+                dcc.Graph(id="vol-fig", config={"displaylogo": False}, responsive=True),
+                dcc.Graph(
+                    id="vol-loss-fig", config={"displaylogo": False}, responsive=True
+                ),
+                html.H4("Scoreboard"),
+                html.Div(id="vol-board"),
+                html.P(
+                    f"GARCH forecasts the conditional variance, so it races separately from the "
+                    f"mean models. {GARCH_LABEL}: at every origin the ARIMA(0,1,1) on the log "
+                    "yield is refitted, then a zero-mean GARCH(1,1) with Student-t errors is "
+                    "fitted to its residuals (two steps, because the arch package has no MA "
+                    "term). Benchmark: the mean of the last 60 squared residuals. At h=3 both "
+                    "forecast the cumulative variance of the next three months. Proxy: the "
+                    "squared one-step ARIMA forecast errors, summed over the horizon. Ratio = "
+                    "model loss / benchmark loss, below 1 beats the benchmark; best QLIKE "
+                    "marked. DM p: Diebold-Mariano vs the benchmark with a Newey-West variance "
+                    "and the Harvey-Leybourne-Newbold correction.",
+                    className="hint",
                 ),
             ],
         ),
@@ -953,6 +1028,9 @@ app.layout = html.Div(
     Output("ratio-fig", "figure"),
     Output("loss-fig", "figure"),
     Output("board", "children"),
+    Output("vol-fig", "figure"),
+    Output("vol-loss-fig", "figure"),
+    Output("vol-board", "children"),
     Output("split-text", "children"),
     Output("error", "children"),
     Input("n-eval", "value"),
@@ -962,14 +1040,15 @@ app.layout = html.Div(
 def update(n_eval, h, events):
     try:
         n_eval, h = int(n_eval), int(h)
-        fc, board = cached_mean_race(n_eval, h)
+        fc, board = cached_race("race", n_eval, h)
     except (ValueError, TypeError) as e:
         # Invalid inputs show a message and fall back to the defaults instead of crashing.
         n_eval, h = DEFAULT_EVAL, 1
-        fc, board = cached_mean_race(n_eval, h)
+        fc, board = cached_race("race", n_eval, h)
         err = f"{e} Showing the default settings instead."
     else:
         err = ""
+    vol_fc, vol_board = cached_race("vol", n_eval, h)
     split = Y.index[N - n_eval]
     naive = board.loc["Naive"]
     arima = board.loc["ARIMA"]
@@ -1020,6 +1099,9 @@ def update(n_eval, h, events):
         ratio_figure(board),
         lossdiff_figure(fc),
         scoreboard(board),
+        vol_figure(vol_fc, h),
+        vol_loss_figure(vol_fc),
+        scoreboard(vol_board, "QLIKE"),
         split_text,
         err,
     )

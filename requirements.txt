@@ -4,3 +4,4 @@ pandas==2.2.3
 numpy==1.26.4
 statsmodels==0.14.6
 matplotlib==3.9.0
+arch==9.0.0
