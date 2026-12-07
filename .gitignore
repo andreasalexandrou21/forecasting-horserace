@@ -10,3 +10,4 @@ src/.DS_Store
 .gitignore
 .cache/
 .playwright-mcp/
+leaderboard.db
