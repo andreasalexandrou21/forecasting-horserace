@@ -476,7 +476,13 @@ def vol_figure(fc, h):
         f"Variance forecasts vs realised, {what}",
         "Dots: squared one-step ARIMA errors (summed over the horizon). "
         "Units: (% change in the yield)², log scale.",
-    ).update_layout(yaxis_type="log", yaxis_title="Variance", legend_title_text="")
+    ).update_layout(
+        yaxis_type="log",
+        yaxis_title="Variance",
+        legend_title_text="",
+        # under the plot: above it, the legend collides with the title on phones
+        legend=dict(x=0, xanchor="left", y=-0.1, yanchor="top"),
+    )
 
 
 def vol_loss_figure(fc):
@@ -529,9 +535,10 @@ def scoreboard(board, best_col="RMSE"):
     return html.Table([html.Thead(head), html.Tbody(rows)], className="board")
 
 
-controls = html.Div(
+# A <details> so phones can fold the controls away; style.css keeps it open on wide screens.
+controls = html.Details(
     [
-        html.H3("Controls"),
+        html.Summary(html.H3("Controls")),
         html.Label("Evaluation window (months)", htmlFor="n-eval"),
         dcc.Slider(
             id="n-eval",
@@ -623,11 +630,12 @@ def game_figure(g, drawn):
         )
         fig.add_vrect(x0=0.5, x1=12.5, fillcolor=YOU, opacity=0.06, line_width=0)
         fig.add_annotation(
-            x=6.5,
+            x=12.5,
+            xanchor="right",  # grows leftward, so it is not clipped on phones
             y=1,
             yref="paper",
             yanchor="bottom",
-            text="Click and drag here to draw the next 12 months",
+            text="Drag here to draw the next 12 months",
         )
         pad = max(1.5, 0.8 * (hist.max() - hist.min()))
         return base_layout(fig, None).update_layout(
@@ -912,7 +920,8 @@ app = Dash(__name__, title="Forecasting Horserace")
 server = app.server  # gunicorn entry point: gunicorn app:server
 
 tabs = dcc.Tabs(
-    [
+    mobile_breakpoint=0,  # keep one row of tabs on phones; style.css lets it scroll sideways
+    children=[
         dcc.Tab(
             label="Data",
             children=[

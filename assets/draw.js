@@ -85,7 +85,8 @@
     move(e);
   }, true);
   document.addEventListener("pointermove", (e) => { if (active) move(e); }, true);
-  document.addEventListener("pointerup", () => {
+  // pointercancel too: if the browser ever takes the touch over, end the stroke instead of leaving it live.
+  const end = () => {
     if (!active) return;
     // Let go early and the line stays flat at the last drawn value up to month 12.
     const d = active._draw;
@@ -95,7 +96,9 @@
       render(active);
     }
     active = null;
-  }, true);
+  };
+  document.addEventListener("pointerup", end, true);
+  document.addEventListener("pointercancel", end, true);
 
   window.dash_clientside = Object.assign({}, window.dash_clientside, {
     game: {
