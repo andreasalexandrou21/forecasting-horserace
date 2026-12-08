@@ -965,8 +965,9 @@ tabs = dcc.Tabs(
                     "window, then re-estimated at every forecast origin. OLS is Sooraj and "
                     "Dylan's M3: the change in the yield on lagged changes in inflation, the "
                     "Bund yield and the interbank rate (lags chosen by BIC on 2001-2015), "
-                    "direct h-step, re-estimated on an expanding window. Diebold-Mariano "
-                    "p-values come next.",
+                    "direct h-step, re-estimated on an expanding window. DM p values test "
+                    "ARIMA against naive using squared and absolute forecast errors "
+                    "(two-sided, Newey-West variance and small-sample correction).",
                     className="hint",
                 ),
             ],

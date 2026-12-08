@@ -236,6 +236,14 @@ def run_mean_race(y, n_eval, h):
     ).T
     board["RMSE ratio"] = board["RMSE"] / board.loc["Naive", "RMSE"]
     board["MAE ratio"] = board["MAE"] / board.loc["Naive", "MAE"]
+    # Equal predictive accuracy: ARIMA loss minus naive loss has zero mean.
+    # The common evaluation dates give paired errors; h-step forecasts can overlap.
+    arima_err = fc["Actual"] - fc["ARIMA"]
+    naive_err = fc["Actual"] - fc["Naive"]
+    board["DM p squared"] = np.nan
+    board["DM p absolute"] = np.nan
+    board.loc["ARIMA", "DM p squared"] = dm_test(arima_err**2, naive_err**2, h)[1]
+    board.loc["ARIMA", "DM p absolute"] = dm_test(abs(arima_err), abs(naive_err), h)[1]
     board.attrs["arima_spec"] = arima_spec
     board.attrs["ols_spec"] = ols_spec
     return fc, board
