@@ -6,7 +6,8 @@ race to forecast the monthly Greek 10-year government bond yield, against a naiv
 **Status:** data loading, interactive controls, the naive benchmark, a leakage-free
 Box-Jenkins ARIMA race and the M3 OLS race work, in the dashboard and the Beat the Model game.
 The volatility race (ARIMA-GARCH(1,1)-t vs a rolling 60-month variance, with Diebold-Mariano
-tests) is in the dashboard and `reproduce.py`. Diebold-Mariano tests for the mean race are not built yet.
+tests) is in the dashboard and `reproduce.py`. The mean race also reports two-sided
+Diebold-Mariano p-values for ARIMA versus naive under squared and absolute error loss.
 
 ## Run it
 
