@@ -1,14 +1,16 @@
 from itertools import product
 from pathlib import Path
+import sys
 import warnings
-from scipy.stats import norm
+
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 from arch import arch_model
-from statsmodels.stats.diagnostic import acorr_ljungbox
+from scipy.stats import norm
 
 from statsmodels.stats.diagnostic import (
+    acorr_ljungbox,
     acorr_breusch_godfrey,
     het_breuschpagan,
     het_white,
@@ -41,6 +43,7 @@ MAX_LAG = 6
 BG_LAGS = 4
 HAC_LAGS = 4
 GARCH_MIN_OBS = 36  # Minimum consecutive months for each GARCH refit
+ROLLING_VAR = 60     # Variance benchmark: last 60 fitted mean residuals
 
 Y = "gr10y_yield_pct"
 DY = "dy"
@@ -119,6 +122,10 @@ def load_data():
 
     calendar = pd.period_range(TRAIN_START, EVAL_END, freq="M", name="month")
     raw = raw.reindex(calendar)
+    # Match the dashboard's modelling series, but retain which yields were actually
+    # observed. An interpolated value is usable only after its right-hand month is known.
+    raw["yield_observed"] = raw[Y].notna()
+    raw[Y] = raw[Y].interpolate(method="linear", limit_area="inside")
     raw[DY] = raw[Y].diff()
     raw["naive"] = raw[Y].shift(1)
     return raw
@@ -215,6 +222,8 @@ def forecast_m3_garch(raw, data, config, targets, ols_rows):
                             name="M3_GARCH_Expanding")
     volatility = pd.Series(np.nan, index=targets, dtype=float,
                            name="M3_GARCH_Volatility")
+    rolling_variance = pd.Series(np.nan, index=targets, dtype=float,
+                                 name="Rolling_60_Variance")
     status = {}
     persistence = {}
 
@@ -223,6 +232,9 @@ def forecast_m3_garch(raw, data, config, targets, ols_rows):
             status[month] = "No valid matched OLS forecast / training rows"
             continue
         train_index = ols_rows[month]
+        if train_index[-1] != month - 1:
+            status[month] = "Training sample does not end at forecast origin"
+            continue
         if not is_consecutive_months(train_index):
             status[month] = "Calendar gap in training sample: skipped"
             continue
@@ -237,7 +249,8 @@ def forecast_m3_garch(raw, data, config, targets, ols_rows):
 
         prev = raw.at[month, "naive"]
         next_x = data.loc[month, features]
-        if pd.isna(raw.at[month, Y]) or pd.isna(prev) or next_x.isna().any():
+        if not raw.at[month, "yield_observed"] or not raw.at[month - 1, "yield_observed"] \
+                or pd.isna(prev) or next_x.isna().any():
             status[month] = "Missing actual, previous yield or future regressor"
             continue
 
@@ -256,13 +269,16 @@ def forecast_m3_garch(raw, data, config, targets, ols_rows):
             fc = fit.forecast(horizon=1, x=future_x, reindex=False)
             mean_change = float(fc.mean.iloc[-1, 0])
             forecast_variance = float(fc.variance.iloc[-1, 0])
+            benchmark_variance = float(np.mean(fit.resid.iloc[-ROLLING_VAR:] ** 2))
 
             if not np.isfinite(mean_change) or not np.isfinite(forecast_variance) \
-                    or forecast_variance < 0:
+                    or forecast_variance <= 0 or not np.isfinite(benchmark_variance) \
+                    or benchmark_variance <= 0:
                 status[month] = "Non-finite GARCH forecast"
                 continue
             predictions.at[month] = float(prev) + mean_change
             volatility.at[month] = np.sqrt(forecast_variance)
+            rolling_variance.at[month] = benchmark_variance
             persistence[month] = float(fit.params["alpha[1]"]
                                        + fit.params["beta[1]"])
             status[month] = "OK"
@@ -270,7 +286,8 @@ def forecast_m3_garch(raw, data, config, targets, ols_rows):
                 np.linalg.LinAlgError) as exc:
             status[month] = f"Fit/forecast error: {exc}"
 
-    return predictions, volatility, pd.Series(status), pd.Series(persistence)
+    return (predictions, volatility, rolling_variance,
+            pd.Series(status), pd.Series(persistence))
 
 
 def print_garch_diagnostics(fitted):
@@ -307,6 +324,13 @@ def forecast_accuracy(data, candidates):
             ) if name != "Naive" else 0.0,
         })
     return pd.DataFrame(records).sort_values("RMSE_pp")
+
+
+def variance_qlike(forecast_variance, squared_error):
+    """One-step Gaussian QLIKE; smaller is better for the same squared-error proxy."""
+    if (forecast_variance <= 0).any() or forecast_variance.isna().any():
+        raise ValueError("Variance forecasts must be positive and finite")
+    return np.log(forecast_variance) + squared_error / forecast_variance
 
 
 def design(data, features):
@@ -390,7 +414,10 @@ def forecast(raw, data, config, targets, width):
         next_row = data.loc[[month]]
         previous = raw.at[month, "naive"]
 
-        if pd.isna(raw.at[month, Y]) or pd.isna(previous):
+        # July 2015 is filled for later estimation, but it is never scored as an
+        # actual observation. August is also skipped: its July origin was not known.
+        if not raw.at[month, "yield_observed"] or not raw.at[origin, "yield_observed"] \
+                or pd.isna(previous):
             continue
         if next_row[features].isna().any().any():
             continue
@@ -733,10 +760,28 @@ def diebold_mariano(scores, model_a, model_b):
         "Reject_H0_5pct": p_value < 0.05,
     }
     return result
-from scipy.stats import norm
-import numpy as np
-import pandas as pd
-import statsmodels.api as sm
+
+
+def calendar_hac_dm(loss_difference, hac_lags=4):
+    """Two-sided DM test using actual month distances for missing evaluation months."""
+    d = loss_difference.dropna()
+    n = len(d)
+    if n < 3 or not isinstance(d.index, pd.PeriodIndex):
+        raise ValueError("DM requires at least three monthly loss differences")
+    mean = float(d.mean())
+    full_months = pd.period_range(d.index.min(), d.index.max(), freq="M")
+    centered = (d - mean).reindex(full_months).fillna(0.0).to_numpy()
+    long_run_var = float(np.dot(centered, centered) / n)
+    for lag in range(1, min(hac_lags, len(centered) - 1) + 1):
+        covariance = float(np.dot(centered[lag:], centered[:-lag]) / n)
+        long_run_var += 2 * (1 - lag / (hac_lags + 1)) * covariance
+    var_mean = long_run_var / (n - 1)
+    if not np.isfinite(var_mean) or var_mean <= 0:
+        raise ValueError("Invalid calendar-aware HAC variance of mean loss")
+    statistic = mean / np.sqrt(var_mean)
+    return float(statistic), float(2 * norm.sf(abs(statistic)))
+
+
 def diebold_mariano_hac(scores, model_a, model_b, hac_lags=4):
     # 1. Select the actual yields and model forecasts
     df = scores[
@@ -764,26 +809,8 @@ def diebold_mariano_hac(scores, model_a, model_b, hac_lags=4):
     # ------------------------------------------------
     # B. CALENDAR-AWARE BARTLETT HAC
     # ------------------------------------------------
-    # The original statsmodels HAC treats retained rows as consecutive;
-    # instead, preserve actual month distances when multiplying lagged losses.
-    # Missing months have zero *centred contribution* to the estimator, not
-    # an imputed loss: the mean uses only observed months.
-    if not isinstance(d.index, pd.PeriodIndex):
-        raise ValueError("Calendar-aware HAC requires a monthly PeriodIndex")
-    full_months = pd.period_range(d.index.min(), d.index.max(), freq="M")
-    centered = (d - d_bar).reindex(full_months).fillna(0.0).to_numpy()
-    gamma0 = float(np.dot(centered, centered) / P)
-    long_run_var = gamma0
-    for lag in range(1, min(hac_lags, len(centered)-1) + 1):
-        gamma = float(np.dot(centered[lag:], centered[:-lag]) / P)
-        long_run_var += 2 * (1 - lag / (hac_lags + 1)) * gamma
-    # Analogue of HC/HAC finite-sample correction for an intercept-only model.
-    var_mean = long_run_var / (P - 1)
-    if not np.isfinite(var_mean) or var_mean <= 0:
-        raise ValueError("Invalid calendar-aware HAC variance of mean loss")
-    hac_se = np.sqrt(var_mean)
-    dm_hac = d_bar / hac_se
-    p_hac = 2 * norm.sf(abs(dm_hac))
+    # Missing months contribute no lagged loss pair; the sample mean uses observed months.
+    dm_hac, p_hac = calendar_hac_dm(d, hac_lags)
     # ------------------------------------------------
     # C. WHICH MODEL HAS LOWER SAMPLE LOSS?
     # ------------------------------------------------
@@ -814,6 +841,9 @@ def main():
     raw = load_data()
     targets = pd.period_range(EVAL_START, EVAL_END, freq="M", name="month")
     orders = BASE_DIFF.copy()
+    filled = raw.index[~raw["yield_observed"] & raw[Y].notna()]
+    print("Interpolated yield months (training only):",
+          ", ".join(map(str, filled)) or "None")
 
     print("Selecting lags and generating monthly forecasts...")
     for variable in ("vix", "manufacturing_growth"):
@@ -864,7 +894,7 @@ def main():
             print("\nInitial GARCH diagnostic fit skipped: calendar gap in training rows.")
 
         print("\nRefitting M3 GARCH for each out-of-sample forecast origin...")
-        garch_preds, garch_vol, garch_status, garch_persistence = (
+        garch_preds, garch_vol, rolling_var, garch_status, garch_persistence = (
             forecast_m3_garch(raw, m3_data, m3_config, targets, m3_rows)
         )
         print("\nM3 GARCH forecast status counts:")
@@ -909,6 +939,44 @@ def main():
                       f"lower sample loss={dm['Lower_Sample_Loss']}")
             print("Caution: these loss-differential tests are exploratory, "
                   "particularly for related/nested forecast specifications.")
+
+            # Both variance forecasts use the same one-step squared error from
+            # the GARCH mean equation as a noisy realised variance proxy.
+            variance_comparison = pd.DataFrame({
+                "proxy": (comparison["actual"]
+                          - comparison["M3_GARCH_Expanding"]) ** 2,
+                "GARCH": garch_vol.reindex(comparison.index) ** 2,
+                "Rolling 60m": rolling_var.reindex(comparison.index),
+            }).dropna()
+            if not variance_comparison.empty:
+                proxy = variance_comparison["proxy"]
+                garch_loss = variance_qlike(variance_comparison["GARCH"], proxy)
+                rolling_loss = variance_qlike(
+                    variance_comparison["Rolling 60m"], proxy
+                )
+                variance_scores = pd.DataFrame([
+                    {
+                        "Model": name,
+                        "N": len(variance_comparison),
+                        "Mean_QLIKE": float(loss.mean()),
+                        "Variance_RMSE_pp2": float(np.sqrt(
+                            np.mean((proxy - variance_comparison[name]) ** 2)
+                        )),
+                    }
+                    for name, loss in (("GARCH", garch_loss),
+                                       ("Rolling 60m", rolling_loss))
+                ])
+                dm_stat, dm_p = calendar_hac_dm(
+                    garch_loss - rolling_loss, HAC_LAGS
+                )
+                print("\nVARIANCE FORECASTS: GARCH VS ROLLING 60m (SAME MONTHS)")
+                print("Proxy: squared one-step GARCH mean forecast error; "
+                      "lower QLIKE and variance RMSE are better.")
+                print(variance_scores.round(5).to_string(index=False))
+                print(f"QLIKE DM HAC({HAC_LAGS}): statistic={dm_stat:.4f}, "
+                      f"p={dm_p:.4f}; negative favours GARCH.")
+                print("Squared errors are a noisy variance proxy; "
+                      "interpret the comparison with that limit.")
         else:
             print("\nNo matched GARCH months available; cannot rank forecasts.")
 
@@ -916,11 +984,15 @@ def main():
         output_dir = ROOT / "results"
         output_dir.mkdir(parents=True, exist_ok=True)
         export = pd.DataFrame(index=targets)
-        export["actual"] = raw[Y].reindex(targets)
-        export["Naive"] = raw["naive"].reindex(targets)
+        export["actual"] = raw[Y].where(raw["yield_observed"]).reindex(targets)
+        export["Naive"] = raw["naive"].where(
+            raw["yield_observed"].shift(1, fill_value=False)
+        ).reindex(targets)
         export[m3_label] = columns[m3_label].reindex(targets)
         export["M3_GARCH_Expanding"] = garch_preds.reindex(targets)
         export["M3_GARCH_Volatility_pp"] = garch_vol.reindex(targets)
+        export["M3_GARCH_Variance_pp2"] = (garch_vol ** 2).reindex(targets)
+        export["Rolling_60_Variance_pp2"] = rolling_var.reindex(targets)
         export["GARCH_status"] = garch_status.reindex(targets)
         export["GARCH_alpha_plus_beta"] = garch_persistence.reindex(targets)
         # export.to_csv(output_dir / "m3_garch_oos_forecasts.csv", index_label="month")
@@ -1049,4 +1121,6 @@ def main():
     print(f"\nCompleted {len(configurations)} model-window blocks.")
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     main()
