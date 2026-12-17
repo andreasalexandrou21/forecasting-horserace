@@ -9,7 +9,8 @@ race to forecast the monthly Greek 10-year government bond yield, against a naiv
   variance, with Diebold-Mariano tests.
 - **Diagnostics:** unit root tests, coefficients and residual tests for every model.
 - **Beat the Model:** a game in which the player draws the next 12 months of the yield and is
-  scored against the models.
+  scored against the models. High scores show each player once, with the best score and the number
+  of games.
 
 `reproduce.py` prints the numbers shown in the app.
 
@@ -147,6 +148,8 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 - **Game points:** beating a model pays 100 / (its mean 12-month path MAE / naive's),
   rounded to 5, over every playable cutoff, so Naive pays 100 and a harder model pays more.
   Currently Naive 100, ARIMA 100, OLS 95.
+- **High scores:** every game is saved; the table groups them by name, ignoring capitals, accents
+  and extra spaces. Names are not protected, and all games without a name share "Anonymous".
 - **Diagnostics:** `diagnostics` and `unit_root_tests` in `horserace.py` check each model on the
   data it was chosen on: ARIMA and its GARCH up to April 2020, OLS and OLS-GARCH on August 2001 to
   January 2015. ADF and KPSS, Ljung-Box (Breusch-Godfrey for the OLS), Ljung-Box on the squared

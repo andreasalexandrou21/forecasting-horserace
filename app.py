@@ -3,6 +3,7 @@
 import hashlib
 import os
 import sqlite3
+import unicodedata
 from contextlib import closing
 import random
 import pickle
@@ -808,8 +809,18 @@ def score_card(res, total):
 DB = Path(os.environ.get("LEADERBOARD_DB", Path(__file__).parent / "leaderboard.db"))
 
 
+def name_key(name):
+    """The same player however the name is typed: ignores capitals, accents (Greek
+    capitals have none) and extra spaces."""
+    letters = unicodedata.normalize("NFD", name)
+    plain = "".join(ch for ch in letters if not unicodedata.combining(ch))
+    return " ".join(plain.casefold().split())
+
+
 def db():
-    return closing(sqlite3.connect(DB))
+    con = sqlite3.connect(DB)
+    con.create_function("name_key", 1, name_key)
+    return closing(con)
 
 
 with db() as con, con:
@@ -818,10 +829,39 @@ with db() as con, con:
     con.execute("CREATE TABLE IF NOT EXISTS scores (name TEXT, score INTEGER)")
 
 
-def top_scores():
+def top_scores(limit=10):
+    """One row per player: best score and games played. limit=-1 returns everyone."""
     with db() as con:
-        rows = con.execute("SELECT name, score FROM scores ORDER BY score DESC LIMIT 10")
-        return [{"name": n, "score": sc} for n, sc in rows]
+        # With MAX, SQLite takes name and rowid from the best game. On a tie the older one leads.
+        rows = con.execute(
+            "SELECT name, MAX(score) AS best, COUNT(*) FROM scores "
+            "GROUP BY name_key(name) ORDER BY best DESC, rowid LIMIT ?",
+            (limit,),
+        )
+        return [{"name": n, "score": sc, "games": k} for n, sc, k in rows]
+
+
+def leader_note(name, score):
+    """How a finished game compares with the board. Call before add_score."""
+    board = top_scores(-1)
+    if not board:
+        return "You are the first on the board."
+    leader = board[0]
+    # "Anonymous" is shared by everyone without a name, so it is never "you".
+    mine = [
+        e
+        for e in board
+        if name != "Anonymous" and name_key(e["name"]) == name_key(name)
+    ]
+    gap = score - leader["score"]
+    points = f"{gap} point{'' if gap == 1 else 's'}"
+    if gap > 0 and leader in mine:
+        return f"New record! You beat your own top score by {points}."
+    if gap > 0:
+        return f"New leader! You beat {leader['name']} by {points}."
+    if mine and score < mine[0]["score"]:
+        return f"Your best is still {mine[0]['score']}."
+    return ""
 
 
 def add_score(name, score):
@@ -834,10 +874,14 @@ def leaderboard_table(board):
         return html.P("No scores yet. Be the first.", className="hint")
     return html.Table(
         [
-            html.Thead(html.Tr([html.Th("#"), html.Th("Name"), html.Th("Score")])),
+            html.Thead(
+                html.Tr([html.Th(c) for c in ("#", "Name", "Score", "Games")])
+            ),
             html.Tbody(
                 [
-                    html.Tr([html.Td(i), html.Td(e["name"]), html.Td(e["score"])])
+                    html.Tr(
+                        [html.Td(v) for v in (i, e["name"], e["score"], e["games"])]
+                    )
                     for i, e in enumerate(board, 1)
                 ]
             ),
@@ -870,6 +914,7 @@ play_tab = dcc.Tab(
                             placeholder="Your name",
                             maxLength=20,
                             debounce=True,
+                            persistence=True,  # the browser remembers the name
                         ),
                         html.Button("Start", id="start-btn", className="btn"),
                     ],
@@ -885,20 +930,28 @@ play_tab = dcc.Tab(
             hidden=True,
             children=[
                 html.Div(id="round-head", className="round-head"),
-                dcc.Graph(
-                    id="game-fig", config={"displayModeBar": False}, responsive=True
+                html.Div(
+                    [
+                        dcc.Graph(
+                            id="game-fig",
+                            config={"displayModeBar": False},
+                            responsive=True,
+                        ),
+                        html.Div(id="data-table"),
+                    ],
+                    className="chart-row",
                 ),
                 html.Div(
                     id="draw-controls",
                     className="controls-row",
                     children=[
                         html.Button(
-                            f"Peek ARIMA path (-{game.HINTS['arima']})",
+                            f"Peek ARIMA (-{game.HINTS['arima']})",
                             id="hint-arima",
                             className="btn ghost",
                         ),
                         html.Button(
-                            f"Peek OLS path (-{game.HINTS['ols']})",
+                            f"Peek OLS (-{game.HINTS['ols']})",
                             id="hint-ols",
                             className="btn ghost",
                         ),
@@ -916,9 +969,6 @@ play_tab = dcc.Tab(
                             "Submit", id="submit-btn", className="btn", disabled=True
                         ),
                     ],
-                ),
-                html.Details(
-                    [html.Summary("Data table (free)"), html.Div(id="data-table")]
                 ),
                 html.Div(
                     id="reveal-panel",
@@ -1369,6 +1419,7 @@ def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g):
             g["phase"] = "draw"
             return g, no_update, None
         g["phase"] = "end"
+        g["note"] = leader_note(g["name"], game_total(g))
         add_score(g["name"], game_total(g))
         return g, top_scores(), None
     raise PreventUpdate
@@ -1405,7 +1456,11 @@ def render_game(g, _changed, drawn):
     out = [phase != "start", phase not in ("draw", "reveal"), phase != "end"]
     out += [no_update] * 14
     if phase == "end":
-        out[16] = html.H3(f"{g['name']}, final score {game_total(g)}")
+        out[16] = [
+            html.H3(f"{g['name']}, final score {game_total(g)}"),
+            html.P(game.verdict(game_total(g)), className="verdict"),
+            html.P(g.get("note"), className="verdict"),
+        ]
     if phase not in ("draw", "reveal"):
         out[15] = True
         return out + boards
