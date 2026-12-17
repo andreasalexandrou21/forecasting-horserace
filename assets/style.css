@@ -69,7 +69,7 @@ header {
   gap: 18px;
   box-shadow: 0 8px 24px rgba(0, 24, 46, 0.14);
   overflow: hidden;
-  --run-dist: min(46vw, 560px);
+  --run-dist: calc(100vw - 220px);
 }
 .header-brand {
   display: flex;
@@ -91,7 +91,7 @@ header .crest {
   align-items: center;
   padding: 2px 12px 6px 4px;
   flex-shrink: 0;
-  animation: horse-entrance 2.25s cubic-bezier(0.25, 0.8, 0.35, 1) 1 both;
+  animation: horse-entrance 4.2s ease-in-out 1 both;
   will-change: transform;
 }
 .horse-track::after {
@@ -126,9 +126,9 @@ header:hover .horse-track::after {
   animation-duration: 0.4s;
 }
 @keyframes horse-entrance {
-  0% { transform: translateX(-14px); }
-  58% { transform: translateX(var(--run-dist)); }
+  0% { transform: translateX(-10px); }
   66% { transform: translateX(var(--run-dist)); }
+  72% { transform: translateX(var(--run-dist)); }
   100% { transform: translateX(0); }
 }
 @keyframes title-unveil {
@@ -157,7 +157,7 @@ header > div:not(.header-meta):not(.header-brand):not(.horse-track) {
   border-left: 1px solid rgba(255, 255, 255, 0.16);
   position: relative;
   z-index: 1;
-  animation: title-unveil 1.3s cubic-bezier(0.22, 0.61, 0.36, 1) 1 both;
+  animation: title-unveil 2.2s linear 1 both;
 }
 header .wordmark {
   margin: 0 0 4px;
@@ -211,7 +211,7 @@ header :focus-visible {
   justify-content: flex-end;
   gap: 8px;
   flex-shrink: 0;
-  animation: meta-reveal 0.55s ease-out 1.05s 1 both;
+  animation: meta-reveal 0.6s ease-out 2.0s 1 both;
 }
 .header-chip {
   display: inline-flex;
@@ -1421,7 +1421,7 @@ details summary { cursor: pointer; color: var(--navy); }
   .js-plotly-plot .gtitle-subtitle { display: none; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .kpi-value { font-size: 19px; }
-  header { padding: 12px 14px; --run-dist: min(52vw, 240px); }
+  header { padding: 12px 14px; --run-dist: calc(100vw - 120px); }
   .header-brand { gap: 10px; }
   header .crest { height: 38px; }
   .horse-track { padding: 2px 6px 4px 2px; }
