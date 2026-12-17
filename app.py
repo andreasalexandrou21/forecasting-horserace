@@ -31,12 +31,12 @@ import game
 from horserace import (
     DEFAULT_EVAL,
     HORIZONS,
+    MAX_EVAL,
     MIN_EVAL,
     FRED_PATH,
     GARCH_LABEL,
     VOL_BENCH,
     format_arima_spec,
-    format_ols_spec,
     load_data,
     qlike,
     run_mean_race,
@@ -73,12 +73,13 @@ def cached_race(kind, n_eval, h):
     return result
 
 
-# One colour per model everywhere (Okabe-Ito, colourblind-safe). Add OLS/ARIMA/GARCH here.
+# One colour per model everywhere (Okabe-Ito, colourblind-safe).
 # All lines are solid: colour plus a direct end-of-line label tells models apart.
 COLORS = {
     "Naive": "#888888",
     "OLS": "#0072B2",
     "ARIMA": "#D55E00",
+    "OLS-GARCH": "#CC79A7",
     "GARCH": "#009E73",
     VOL_BENCH: "#888888",
 }
@@ -214,16 +215,6 @@ def base_layout(fig, title, subtitle=None):
     )
 
 
-def empty_figure(title, message):
-    fig = go.Figure()
-    fig.add_annotation(
-        x=0.5, y=0.5, xref="paper", yref="paper", text=message, font_size=13
-    )
-    return base_layout(fig, title).update_layout(
-        xaxis_visible=False, yaxis_visible=False
-    )
-
-
 def end_labels(fig, ends, span, row=None, gap=0.06):
     """Label each line at its last point instead of a legend. `ends` maps name ->
     (x, y); labels closer than `gap` of the axis span are pushed apart so they never stack."""
@@ -242,6 +233,8 @@ def end_labels(fig, ends, span, row=None, gap=0.06):
             showarrow=False,
             **({"row": row, "col": 1} if row else {}),
         )
+    # End the axis at the last month; the labels sit in the right margin.
+    fig.update_xaxes(range=[fig.data[0].x[0], x])
 
 
 def data_figure(split, show_events):
@@ -346,6 +339,7 @@ def race_figure(fc, h):
         {c: (fc.index[-1], fc[c].iloc[-1]) for c in fc.columns},
         fc.max().max() - fc.min().min(),
         row=1,
+        gap=0.09,
     )
     fig.update_xaxes(showticklabels=False, row=1, col=1)
     fig.update_xaxes(
@@ -361,13 +355,11 @@ def race_figure(fc, h):
         fig,
         f"{h}-step-ahead forecasts vs actual",
         "Evaluation window. Bottom panel: actual minus forecast, above 0 = forecast too low.",
-    ).update_layout(showlegend=False, margin_r=72)
+    ).update_layout(showlegend=False, margin_r=88)
 
 
 def ratio_figure(board):
     title = "Who wins: RMSE relative to naive"
-    if len(board) < 2:
-        return empty_figure(title, "Appears once OLS or ARIMA is added to horserace.py")
     # Ascending order puts the best model at the top.
     b = board["RMSE ratio"].sort_values(ascending=False)
     fig = go.Figure()
@@ -412,8 +404,6 @@ def ratio_figure(board):
 def lossdiff_figure(fc):
     title = "Cumulative gain over naive"
     models = [c for c in fc.columns if c not in ("Actual", "Naive")]
-    if not models:
-        return empty_figure(title, "Appears once OLS or ARIMA is added to horserace.py")
     e_naive = fc["Actual"] - fc["Naive"]
     fig = go.Figure()
     ends, lo, hi = {}, 0.0, 0.0
@@ -443,7 +433,7 @@ def lossdiff_figure(fc):
         showlegend=False,
         yaxis_title="pp²",
         yaxis_range=[lo, hi],
-        margin_r=64,
+        margin_r=88,
     )
 
 
@@ -513,15 +503,21 @@ def vol_loss_figure(fc):
 
 
 def scoreboard(board, best_col="RMSE"):
-    best = board[best_col].idxmin()
-    head = html.Tr([html.Th("Model")] + [html.Th(c) for c in board.columns])
+    best = board[best_col].idxmin() if best_col else None
+    head = html.Tr(
+        [html.Th(board.index.name or "Model")] + [html.Th(c) for c in board.columns]
+    )
     rows = [
         html.Tr(
             [html.Td(m)]
             + [
                 # ratio cells coloured next to the number: below 1 beats naive
                 html.Td(
-                    "" if pd.isna(v) else f"{v:.3f}",
+                    ""
+                    if pd.isna(v)
+                    else "<0.001"
+                    if "p" in c.split() and v < 0.001
+                    else f"{v:.3f}",
                     className=("win" if v < 1 else "lose" if v > 1 else "")
                     if "ratio" in c
                     else "",
@@ -543,17 +539,18 @@ controls = html.Details(
         dcc.Slider(
             id="n-eval",
             min=MIN_EVAL,
-            max=N // 2,
+            max=MAX_EVAL,
             step=6,
             value=DEFAULT_EVAL,
-            marks={v: str(v) for v in range(MIN_EVAL, N // 2 + 1, 30)},
+            marks={v: str(v) for v in range(MIN_EVAL, MAX_EVAL + 1, 6)},
             tooltip={"placement": "bottom", "always_visible": False},
             allow_direct_input=False,
             persistence=True,
             persistence_type="session",
         ),
         html.P(
-            f"At least {MIN_EVAL} forecasts (brief); the rest of the sample is the estimation window.",
+            "The most recent months, kept aside to score the forecasts. The models were chosen "
+            "on earlier data only.",
             className="hint",
         ),
         html.Label("Forecast horizon h (months)", htmlFor="h"),
@@ -582,7 +579,7 @@ controls = html.Details(
 # ---- Play tab: Beat the Model -------------------------------------------------------
 GAME_PATHS = game.precompute(Y)  # model paths at every playable cutoff, fitted once
 POOL = sorted(GAME_PATHS)
-YOU = "#CC79A7"  # Okabe-Ito pink, unused by any model
+YOU = "#CC79A7"  # Okabe-Ito pink; only OLS-GARCH shares it, and it is not in the game
 WINDOW = 36  # months of history on the drawing chart, so the 12-month zone stays wide
 
 
@@ -721,6 +718,8 @@ def game_figure(g, drawn):
             ],
         ),
         yaxis=dict(range=[min(vals) - pad, max(vals) + pad], ticksuffix="%"),
+        # under the plot: above it, the legend collides with the title on phones
+        legend=dict(x=0, xanchor="left", y=-0.1, yanchor="top"),
     )
 
 
@@ -930,7 +929,7 @@ tabs = dcc.Tabs(
                 ),
                 html.P(
                     "July 2015 is missing in the source (Greek bank holiday and capital controls); "
-                    "filled by linear interpolation for now, marked on the chart.",
+                    "filled by linear interpolation and marked on the chart.",
                     className="hint",
                 ),
             ],
@@ -958,16 +957,27 @@ tabs = dcc.Tabs(
                 ),
                 html.H4("Scoreboard"),
                 html.Div(id="board"),
+                html.H4("Forecast tests"),
+                html.Div(id="tests-board"),
                 html.P(
-                    "Ratio = model loss / naive loss. Below 1 beats the naive random walk. "
-                    "Best RMSE marked. ARIMA(0,1,1) on the log yield with a March 2020 dummy "
-                    "is identified by the Box-Jenkins procedure on the initial training "
-                    "window, then re-estimated at every forecast origin. OLS is Sooraj and "
-                    "Dylan's M3: the change in the yield on lagged changes in inflation, the "
-                    "Bund yield and the interbank rate (lags chosen by BIC on 2001-2015), "
-                    "direct h-step, re-estimated on an expanding window. DM p values test "
-                    "ARIMA against naive using squared and absolute forecast errors "
-                    "(two-sided, Newey-West variance and small-sample correction).",
+                    "Ratio: model loss / naive loss, below 1 beats the naive random walk. The "
+                    "best RMSE is marked. All models are re-estimated on an expanding window at "
+                    "every forecast origin.",
+                    className="hint",
+                ),
+                html.P(
+                    "ARIMA(0,1,1) on the log yield with a March 2020 dummy, identified by the "
+                    "Box-Jenkins procedure. OLS: the change in the yield on lagged changes in "
+                    "inflation, the German 10-year yield and the Greek interbank rate, lags "
+                    "chosen by BIC. OLS-GARCH: the same regression with GARCH(1,1) Student-t "
+                    "errors.",
+                    className="hint",
+                ),
+                html.P(
+                    "DM: Diebold-Mariano test of equal accuracy on squared and absolute errors "
+                    "(two-sided). A negative statistic favours the first model. Clark-West: "
+                    "one-sided test on squared errors for a benchmark nested in the model, as "
+                    "the random walk is here. A small p-value means the model beats naive.",
                     className="hint",
                 ),
             ],
@@ -982,16 +992,22 @@ tabs = dcc.Tabs(
                 html.H4("Scoreboard"),
                 html.Div(id="vol-board"),
                 html.P(
-                    f"GARCH forecasts the conditional variance, so it races separately from the "
-                    f"mean models. {GARCH_LABEL}: at every origin the ARIMA(0,1,1) on the log "
-                    "yield is refitted, then a zero-mean GARCH(1,1) with Student-t errors is "
-                    "fitted to its residuals (two steps, because the arch package has no MA "
-                    "term). Benchmark: the mean of the last 60 squared residuals. At h=3 both "
-                    "forecast the cumulative variance of the next three months. Proxy: the "
-                    "squared one-step ARIMA forecast errors, summed over the horizon. Ratio = "
-                    "model loss / benchmark loss, below 1 beats the benchmark; best QLIKE "
-                    "marked. DM p: Diebold-Mariano vs the benchmark with a Newey-West variance "
-                    "and the Harvey-Leybourne-Newbold correction.",
+                    "GARCH forecasts the conditional variance, so it races separately from the "
+                    "yield forecasts. Ratio: model loss / benchmark loss, below 1 beats the "
+                    "benchmark. The best QLIKE is marked.",
+                    className="hint",
+                ),
+                html.P(
+                    f"{GARCH_LABEL}: at every origin the ARIMA(0,1,1) on the log yield is "
+                    "re-estimated, then a GARCH(1,1) with Student-t errors is fitted to its "
+                    "residuals. Benchmark: the mean of the last 60 squared residuals. At h=3 "
+                    "both forecast the cumulative variance of the next three months.",
+                    className="hint",
+                ),
+                html.P(
+                    "Proxy for the realised variance: the squared one-step ARIMA forecast "
+                    "errors, summed over the horizon. DM p: two-sided Diebold-Mariano test "
+                    "against the benchmark.",
                     className="hint",
                 ),
             ],
@@ -1068,6 +1084,7 @@ app.layout = html.Div(
     Output("ratio-fig", "figure"),
     Output("loss-fig", "figure"),
     Output("board", "children"),
+    Output("tests-board", "children"),
     Output("vol-fig", "figure"),
     Output("vol-loss-fig", "figure"),
     Output("vol-board", "children"),
@@ -1095,7 +1112,6 @@ def update(n_eval, h, events):
     arima_spec = board.attrs["arima_spec"]
     arima_label = format_arima_spec(arima_spec)
     ols = board.loc["OLS"]
-    ols_label = format_ols_spec(board.attrs["ols_spec"])
     kpis = [
         kpi(
             "Latest yield",
@@ -1115,21 +1131,21 @@ def update(n_eval, h, events):
             f"MAE {naive['MAE']:.3f} pp",
         ),
         kpi(
-            f"Box-Jenkins ARIMA RMSE, h={h}",
+            f"ARIMA RMSE, h={h}",
             f"{arima['RMSE']:.3f} pp",
-            f"{arima_label}; ratio {arima['RMSE ratio']:.3f}",
+            f"{arima['RMSE ratio']:.3f} × naive",
         ),
         kpi(
-            f"M3 OLS RMSE, h={h}",
+            f"OLS RMSE, h={h}",
             f"{ols['RMSE']:.3f} pp",
-            f"{ols_label}; ratio {ols['RMSE ratio']:.3f}",
+            f"{ols['RMSE ratio']:.3f} × naive",
         ),
     ]
     split_text = (
         f"Pre-evaluation sample: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. "
         f"Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}. "
         f"Initial h={h} forecast origin: {Y.index[N - n_eval - h]:%b %Y}. "
-        f"{arima_label} fixed by Box-Jenkins identification, OLS lags fixed by BIC; both "
+        f"{arima_label} fixed by Box-Jenkins identification, OLS lags fixed by BIC; all "
         f"re-estimate their coefficients on an expanding window at every origin."
     )
     return (
@@ -1139,6 +1155,7 @@ def update(n_eval, h, events):
         ratio_figure(board),
         lossdiff_figure(fc),
         scoreboard(board),
+        scoreboard(board.attrs["tests"], None),
         vol_figure(vol_fc, h),
         vol_loss_figure(vol_fc),
         scoreboard(vol_board, "QLIKE"),

@@ -1,15 +1,18 @@
 from itertools import product
 from pathlib import Path
 import warnings
-
+from scipy.stats import norm
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
+from arch import arch_model
+from statsmodels.stats.diagnostic import het_arch, acorr_ljungbox
 
 from statsmodels.stats.diagnostic import (
     acorr_breusch_godfrey,
     het_breuschpagan,
     het_white,
+    het_arch,
 )
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 from statsmodels.stats.stattools import (
@@ -491,7 +494,23 @@ def print_diagnostics(fit, gaps):
         "the coefficients on squared and cubed fitted values are jointly zero",
         lambda: ramsey_reset(fit, gaps),
     )
-
+    # ============================================================
+    # ARCH LM TEST
+    # ============================================================
+    arch_reason = None
+    if gaps:
+        arch_reason = (
+            "Estimation months are not consecutive."
+        )
+    print_test(
+        "ARCH LM (4 lags)",
+        "No ARCH effects in regression residuals",
+        lambda: het_arch(
+            np.asarray(fit.resid),
+            nlags=4,
+        )[:2],
+        reason=arch_reason,
+    )
 
 def print_relevance(fit, config, gaps):
     covariance = (
@@ -537,8 +556,121 @@ def print_relevance(fit, config, gaps):
             "all included lag coefficients for this variable are zero",
             joint_test,
         )
+def diebold_mariano(scores, model_a, model_b):
 
+    # 1. Select the actual values and two forecasts
+    df = scores[
+        ["actual", model_a, model_b]
+    ].dropna()
+    # 2. Forecast errors
+    e_a = df["actual"] - df[model_a]
+    e_b = df["actual"] - df[model_b]
+    # 3. Squared-error loss differential
+    d = e_a**2 - e_b**2
+    # 4. Number of forecasts
+    P = len(d)
+    if P < 2:
+        raise ValueError("At least two forecasts are required.")
+    # 5. Mean loss differential
+    d_bar = d.mean()
+    # 6. Variance of the mean loss differential
+    var_d_bar = d.var(ddof=1) / P
+    if not np.isfinite(var_d_bar) or var_d_bar <= 0:
+        raise ValueError(
+            "Loss differential variance must be positive."
+        )
+    # 7. Diebold-Mariano statistic
+    DM = d_bar / np.sqrt(var_d_bar)
+    # 8. Two-sided p-value
+    p_value = 2 * norm.sf(abs(DM))
 
+    # 9. Interpretation
+    if d_bar > 0:
+        better_model = model_b
+    elif d_bar < 0:
+        better_model = model_a
+    else:
+        better_model = "Equal sample loss"
+    result = {
+        "Model_A": model_a,
+        "Model_B": model_b,
+        "N": P,
+        "Mean_Loss_Difference": d_bar,
+        "DM_Statistic": DM,
+        "p_value": p_value,
+        "Lower_Sample_Loss": better_model,
+        "Reject_H0_5pct": p_value < 0.05,
+    }
+    return result
+from scipy.stats import norm
+import numpy as np
+import pandas as pd
+import statsmodels.api as sm
+def diebold_mariano_hac(scores, model_a, model_b, hac_lags=4):
+    # 1. Select the actual yields and model forecasts
+    df = scores[
+        ["actual", model_a, model_b]
+    ].dropna()
+    # 2. Forecast errors
+    e_a = df["actual"] - df[model_a]
+    e_b = df["actual"] - df[model_b]
+    # 3. Squared-error loss differential
+    d = e_a**2 - e_b**2
+    # 4. Number of forecasts
+    P = len(d)
+    if P < 3:
+        raise ValueError("Insufficient forecast observations.")
+    # 5. Average loss differential
+    d_bar = float(d.mean())
+    # ------------------------------------------------
+    # A. ORIGINAL DM — NO SERIAL CORRELATION
+    # ------------------------------------------------
+    var_d_bar = float(d.var(ddof=1) / P)
+    if not np.isfinite(var_d_bar) or var_d_bar <= 0:
+        raise ValueError("Invalid loss-differential variance.")
+    dm_original = d_bar / np.sqrt(var_d_bar)
+    p_original = 2 * norm.sf(abs(dm_original))
+    # ------------------------------------------------
+    # B. HAC-ROBUST DM — NEWEY-WEST
+    # ------------------------------------------------
+    hac_fit = sm.OLS(
+        d.to_numpy(),
+        np.ones((P, 1))
+    ).fit(
+        cov_type="HAC",
+        cov_kwds={
+            "maxlags": hac_lags,
+            "kernel": "bartlett",
+            "use_correction": True,
+        }
+    )
+    hac_se = float(hac_fit.bse[0])
+    if not np.isfinite(hac_se) or hac_se <= 0:
+        raise ValueError("Invalid HAC standard error.")
+    dm_hac = d_bar / hac_se
+    p_hac = 2 * norm.sf(abs(dm_hac))
+    # ------------------------------------------------
+    # C. WHICH MODEL HAS LOWER SAMPLE LOSS?
+    # ------------------------------------------------
+    if d_bar > 0:
+        better_model = model_b
+    elif d_bar < 0:
+        better_model = model_a
+    else:
+        better_model = "Equal sample loss"
+    return {
+        "Model_A": model_a,
+        "Model_B": model_b,
+        "N": P,
+        "Mean_Loss_Difference": d_bar,
+        "DM_Original": dm_original,
+        "p_Original": p_original,
+        "DM_HAC": dm_hac,
+        "p_HAC": p_hac,
+        "Lower_Sample_Loss": better_model,
+        "Reject_H0_Original": p_original < 0.05,
+        "Reject_H0_HAC": p_hac < 0.05,
+    }
 # ============================================================
 # MAIN — ONE COMPLETE BLOCK PER MODEL AND WINDOW
 # ============================================================
@@ -577,11 +709,86 @@ def main():
     scores = pd.DataFrame(columns, index=targets).dropna()
     if scores.empty:
         raise ValueError("No evaluation months are common to all configurations.")
-
+    # ============================================================
+    # DIEBOLD-MARIANO TESTS — ORIGINAL AND HAC
+    # ALL MODELS VS NAIVE
+    # ============================================================
+    dm_results = []
+    forecast_models = [
+        model
+        for model in scores.columns
+        if model not in ["actual", "Naive"]
+    ]
+    for model in forecast_models:
+        # Original Diebold-Mariano test
+        dm_original = diebold_mariano(
+            scores,
+            model_a=model,
+            model_b="Naive"
+        )
+        # HAC-robust Diebold-Mariano test
+        dm_hac = diebold_mariano_hac(
+            scores,
+            model_a=model,
+            model_b="Naive",
+            hac_lags=4
+        )
+        # Combine the results
+        dm_results.append({
+            "Model": model,
+            "N": dm_original["N"],
+            "Mean_Loss_Difference": dm_original["Mean_Loss_Difference"],
+            "DM_Original": dm_original["DM_Statistic"],
+            "p_Original": dm_original["p_value"],
+            "Reject_H0_Original": dm_original["Reject_H0_5pct"],
+            "DM_HAC": dm_hac["DM_HAC"],
+            "p_HAC": dm_hac["p_HAC"],
+            "Reject_H0_HAC": dm_hac["Reject_H0_HAC"],
+            "Lower_Sample_Loss": dm_original["Lower_Sample_Loss"],
+        })
+    # Convert results to a DataFrame
+    dm_table = pd.DataFrame(dm_results)
+    print("\n" + "=" * 90)
+    print("DIEBOLD-MARIANO TESTS — ORIGINAL VS HAC(4)")
+    print("H0: Equal expected squared forecast loss")
+    print("=" * 90)
+    print(
+        dm_table.round(4).to_string(index=False)
+    )
+    # ============================================================
+    # COMPARE SIGNIFICANCE DECISIONS
+    # ============================================================
+    print("\nSIGNIFICANCE COMPARISON\n")
+    comparison_table = dm_table[
+        [
+            "Model",
+            "DM_Original",
+            "p_Original",
+            "DM_HAC",
+            "p_HAC",
+            "Reject_H0_Original",
+            "Reject_H0_HAC",
+        ]
+    ]
+    print(
+        comparison_table.round(4).to_string(index=False)
+    )
+    # ============================================================
+    # CHECK CALENDAR GAPS
+    # ============================================================
+    calendar_gaps = np.sum(
+        np.diff(scores.index.asi8) != 1
+    )
+    print("\nCalendar gaps:", calendar_gaps)
+    if calendar_gaps > 0:
+        print(
+            "Warning: Standard HAC treats adjacent retained "
+            "observations as consecutive. HAC results require "
+            "calendar-aware handling of the gaps."
+        )
     first, last = scores.index[0], scores.index[-1]
     excluded = targets.difference(scores.index)
     naive_rmse = np.sqrt((scores["actual"] - scores["Naive"]).pow(2).mean())
-
     print(f"\nInitial training for lag selection: {TRAIN_START} to {TRAIN_END}")
     print(f"Requested OOS period: {EVAL_START} to {EVAL_END} ({len(targets)} months)")
     print(f"Common OOS period: {first} to {last} (N={len(scores)})")

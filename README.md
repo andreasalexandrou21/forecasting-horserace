@@ -3,11 +3,14 @@
 FIN41660 Financial Econometrics group project (UCD Smurfit, 2026/27) by **The Trojan Horse Race**. OLS, ARIMA and GARCH
 race to forecast the monthly Greek 10-year government bond yield, against a naive benchmark.
 
-**Status:** data loading, interactive controls, the naive benchmark, a leakage-free
-Box-Jenkins ARIMA race and the M3 OLS race work, in the dashboard and the Beat the Model game.
-The volatility race (ARIMA-GARCH(1,1)-t vs a rolling 60-month variance, with Diebold-Mariano
-tests) is in the dashboard and `reproduce.py`. The mean race also reports two-sided
-Diebold-Mariano p-values for ARIMA versus naive under squared and absolute error loss.
+- **Mean race:** ARIMA, OLS and OLS-GARCH forecast the yield against a naive random walk, with
+  Diebold-Mariano and Clark-West tests.
+- **Volatility race:** ARIMA-GARCH(1,1)-t forecasts the variance against a rolling 60-month
+  variance, with Diebold-Mariano tests.
+- **Beat the Model:** a game in which the player draws the next 12 months of the yield and is
+  scored against the models.
+
+`reproduce.py` prints the numbers shown in the app.
 
 ## Run it
 
@@ -64,10 +67,10 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 |---|---|
 | `horserace.py` | Shared module: data loading, models, losses, scoreboard. The app and `reproduce.py` both import it, so their numbers match. |
 | `app.py` | Dash dashboard. Controls: evaluation window length, horizon (h = 1 or 3). |
-| `reproduce.py` | Standalone script that prints the scoreboard for the default settings. |
-| `garch_identify.py` | GARCH identification on the estimation window, following the TA 5 notebook: stylised facts, ARCH-LM, ARCH/GARCH/t/GJR/EGARCH on AIC, diagnostics. Picks GARCH(1,1)-t. Figures in `docs/garch/`. |
+| `reproduce.py` | Standalone script that prints the scoreboards and tests for the default settings, then the OLS diagnostics and OLS-GARCH results on their own window (Feb 2015 to Nov 2025, `src/ols/models_tests_garch.py`). |
+| `garch_identify.py` | GARCH identification on the estimation window, in steps: stylised facts, ARCH-LM, ARCH/GARCH/t/GJR/EGARCH on AIC, diagnostics. Picks GARCH(1,1)-t. Figures in `docs/garch/`. |
 | `game.py` | Beat the Model engine: model paths at every playable cutoff, points, scoring. `python game.py` self-checks it. |
-| `src/ols/` | Sooraj and Dylan's OLS model selection. `horserace.py` calls it read-only. |
+| `src/ols/` | OLS model selection, diagnostics and OLS-GARCH. `horserace.py` uses its selected model, M3. |
 | `fetch_data.py` | Downloads the series from FRED (no API key) into `data/`. |
 | `launcher.pyw`, `loading.html` | App launcher (Windows: Edge; Mac: Chrome or Edge): loading screen, then the dashboard; closing the window stops the server. Log in `%LOCALAPPDATA%\ForecastingHorserace`. |
 | `start.bat` | Runs `launcher.pyw` without a console. |
@@ -83,42 +86,53 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 - **Sample:** January 2001 (Greece joins the euro) to October 2026, 310 months.
 - **Download date:** see `data/DOWNLOADED.txt`.
 - **Missing values:** July 2015 is missing in the source (Greek bank holiday and capital
-  controls). Currently filled by linear interpolation; to be confirmed by the team.
+  controls). Filled by linear interpolation.
 - Monthly series, so no non-trading days to handle.
 - **OLS regressors:** inflation, the German 10Y (Bund) and the interbank rate come from
-  `data/fred_raw.csv`. `src/ols` reads `data/fred_raw_v2.csv`, which is not committed;
-  M3 only uses these three columns, which `fred_raw.csv` has, so `horserace.py` builds the
-  frame itself and never calls their `load_data`.
+  `data/fred_raw.csv`. `src/ols` reads `data/fred_raw_v2.csv`, the same series plus the VIX
+  and Greek manufacturing growth. M3 only uses these three columns, so `horserace.py` builds
+  the frame itself from `fred_raw.csv`.
 
-## Forecasting design (so far)
+## Forecasting design
 
-- The evaluation window is the last *n* months (default 78, about 25%; minimum 60 per the
-  brief). The rest is the estimation window.
+- The evaluation window is the last *n* months (default 78, about 25%; minimum 60).
+  The rest is the estimation window. The maximum is also 78: the ARIMA and GARCH
+  specifications were chosen on the data up to April 2020, so a longer window would evaluate
+  on months that were used to choose the models.
 - **Naive benchmark:** random walk, the forecast of y(t+h) made at t is y(t).
 - **ARIMA:** the Box-Jenkins workflow in `arima_identify.py` uses the initial estimation
   sample only. In levels, ARIMA(4,1,0) left fat-tailed residuals (kurtosis 34) and ARCH
-  effects, so following the lecture remedies the model is fitted on 100 x log(yield) with
+  effects, so the model is fitted on 100 x log(yield) with
   a dummy for March 2020 (COVID). Re-identified on that series: ADF/KPSS give d = 1, and
   ARIMA(0,1,1) without drift has the lowest BIC with clean Ljung-Box residuals (kurtosis
   falls to 7.2). That specification is held fixed in the race, coefficients are
   re-estimated on an expanding window at every forecast origin, and the h-step forecast
   is converted back to % with exp.
-- **OLS:** Sooraj and Dylan's `M3_Diff_NoUnemp` with the expanding window: the change in
-  the yield on lagged changes in inflation, the Bund yield and the interbank rate. Their
+- **OLS:** `M3_Diff_NoUnemp` from `src/ols` with the expanding window: the change in
+  the yield on lagged changes in inflation, the Bund yield and the interbank rate.
   `select_model` picks the lags by BIC on 2001-01..2015-01 (lag 1 for all three), held
   fixed like the ARIMA order; coefficients are re-estimated on an expanding window from
   2001-01 at every origin. For h > 1 the model is direct: y(t) - y(t-h) on the same
   regressors shifted by h-1, so only data known at the origin enters. At h = 1 this equals
-  their `forecast_model` output month for month (asserted in `horserace.py`).
+  the `src/ols` `forecast_model` output month for month (asserted in `horserace.py`).
   At the default 78 months: h=1 RMSE ratio 1.083, MAE ratio 1.112; h=3 RMSE ratio 1.030,
   MAE ratio 1.090. It does not beat naive.
-- **OLS gotchas:** their own run gives an RMSE ratio of 1.077 at 78 months, not 1.083,
-  because they leave July 2015 missing (dropping 2 training rows) while the dashboard uses
-  the interpolated value so Actual and Naive match ARIMA. If the window slider puts the
-  evaluation start before 2015-01 (more than about 141 months), the lag choice used data
-  from inside the evaluation window: the same fixed-specification look-ahead as ARIMA's order.
+- **July 2015 in the OLS:** running `src/ols/ols_horserace.py` alone gives an RMSE ratio of
+  1.077 at 78 months, not 1.083, because it leaves July 2015 missing (dropping 2 training rows) while the dashboard uses
+  the interpolated value so Actual and Naive match ARIMA.
+- **OLS-GARCH:** the M3 regression estimated jointly with a GARCH(1,1) with Student-t errors
+  (`arch_model` from the `arch` package), re-estimated at every origin. At h=1 it matches
+  `src/ols/models_tests_garch.py` (checked in `horserace.py`). At h=3 the three-month changes
+  overlap, so only its yield forecast is used, not its variance. At the default 78 months:
+  h=1 RMSE ratio 0.978, h=3 RMSE ratio 1.012; neither differs significantly from naive.
+- **Forecast tests (mean race):** Diebold-Mariano on squared and absolute errors (Newey-West
+  variance with max(h-1, 1) lags, HLN correction, t(n-1), two-sided). The random walk is a
+  special case of every model here, and DM has poor size for nested models (Clark and
+  West, 2007), so Clark-West on squared errors (one-sided) is shown beside it. At 78 months, h=1:
+  ARIMA vs naive DM p 0.098, Clark-West p 0.009; ARIMA vs OLS DM p 0.034. At h=3 nothing is
+  significant.
 - **GARCH (volatility race):** GARCH forecasts the variance, not the yield, so it races
-  separately (brief 2.2). Two steps, because `arch` cannot fit an MA term: at every origin
+  separately. Two steps, because `arch` cannot fit an MA term: at every origin
   the ARIMA(0,1,1) above is refitted on the log yield, then a zero-mean GARCH(1,1) with
   Student-t errors (picked by `garch_identify.py`) is fitted to its residuals. Units:
   (% monthly change in the yield)². At h=3 every forecast is the cumulative variance of
@@ -128,8 +142,7 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
   benchmark, and Diebold-Mariano p-values (Newey-West variance with max(h-1, 1) lags, HLN
   correction, t(n-1)). At the default 78 months: h=1 QLIKE ratio 0.760 (DM p < 0.001),
   RMSE ratio 0.906 (p 0.044); h=3 QLIKE ratio 0.594 (p 0.006), RMSE ratio 0.952 (p 0.023).
-  GARCH wins. Windows over about 80 months include March 2020, whose proxy is huge
-  (about 4300) because the COVID dummy is not yet known at its origin.
+  GARCH wins.
 - **Game points:** beating a model pays 100 / (its mean 12-month path MAE / naive's),
   rounded to 5, over every playable cutoff, so Naive pays 100 and a harder model pays more.
   Currently Naive 100, ARIMA 100, OLS 95.
@@ -139,4 +152,5 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 
 Add a column to the forecast table in `run_mean_race` in `horserace.py` (same index as
 `Actual`, each forecast using only data up to its origin). It appears in the app's chart and
-scoreboard and in `reproduce.py` automatically. Give it a colour in `COLORS` in `app.py`.
+scoreboard and in `reproduce.py` automatically. Add its tests to `mean_race_tests` and give it a
+colour in `COLORS` in `app.py`.
