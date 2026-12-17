@@ -787,6 +787,7 @@ def result_summary(board, vol_board, h, n_eval):
                             ),
                         ],
                         className="result-card arima-result",
+                        key=f"arima-{n_eval}-{h}",  # a new key replays the card flip
                     ),
                     html.Div(
                         [
@@ -814,6 +815,7 @@ def result_summary(board, vol_board, h, n_eval):
                             ),
                         ],
                         className="result-card garch-result",
+                        key=f"garch-{n_eval}-{h}",
                     ),
                 ],
                 className="result-grid",
