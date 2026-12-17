@@ -118,6 +118,10 @@ def load_data():
 
     calendar = pd.period_range(TRAIN_START, EVAL_END, freq="M", name="month")
     raw = raw.reindex(calendar)
+    # Interpolate missing Greek government bond yields
+    raw["yield_observed"] = raw[Y].notna()
+    raw[Y] = raw[Y].interpolate(method="linear", limit_area="inside")
+    # Calculate yield changes and naive forecasts
     raw[DY] = raw[Y].diff()
     raw["naive"] = raw[Y].shift(1)
     return raw
