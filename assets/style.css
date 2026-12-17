@@ -76,13 +76,12 @@ h3, h4 { color: var(--heading); }
 /* After the .sidebar rule, or its position: sticky wins and the controls slide under the KPIs. */
 @media (max-width: 900px) {
   .body { grid-template-columns: 1fr; padding: 12px; gap: 12px; }
-  .sidebar { position: static; padding: 0; }
-  .sidebar summary { cursor: pointer; padding: 12px 16px; }
+  .sidebar { position: static; padding: 0 16px; }
+  .sidebar summary { cursor: pointer; padding: 12px 0; }
   .sidebar summary h3 { display: inline; margin: 0; }
   .sidebar summary::after { content: "\25BE"; float: right; color: var(--muted); }
   .sidebar[open] summary::after { content: "\25B4"; }
   .sidebar[open] { padding-bottom: 12px; }
-  .sidebar > :not(summary) { margin-left: 16px; margin-right: 16px; }
   /* One row of tabs that swipes sideways instead of four stacked buttons. */
   .tab-container { overflow-x: auto; scrollbar-width: none; }
   .tab-container .tab { flex: none; width: auto; }
@@ -104,6 +103,8 @@ main { min-width: 0; }
 /* Chart heights. The graphs are responsive, so they track their box on zoom, resize and tab switch.
    !important because a responsive dcc.Graph writes an inline height: 100%, which collapses to 0 here. */
 #data-fig { height: 400px !important; }
+#inputs-fig { height: 420px !important; }
+#resid-fig { height: 620px !important; }
 #race-fig { height: 520px !important; }
 #ratio-fig, #loss-fig, #vol-loss-fig { height: 280px !important; }
 #vol-fig { height: 460px !important; }
@@ -140,10 +141,13 @@ main { min-width: 0; }
 }
 
 /* Wide scoreboards scroll inside their card instead of clipping. */
-#board, #tests-board, #vol-board { overflow-x: auto; }
+#board, #tests-board, #vol-board, .scroll { overflow-x: auto; }
+.verdict { margin: 0 0 12px; font-size: 14px; line-height: 1.5; max-width: 80ch; }
 .board { border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; background: var(--card); }
 .board th, .board td { padding: 6px 14px; border-bottom: 1px solid var(--line); text-align: right; }
 .board th:first-child, .board td:first-child { text-align: left; }
+/* Tighter cells on phones, so the diagnostics tables fit without wrapping every label. */
+@media (max-width: 600px) { .scroll .board { font-size: 13px; } .scroll .board th, .scroll .board td { padding: 6px; } }
 .board tr.best td { font-weight: 700; }
 /* best row marked by a symbol, not bold alone */
 .board tr.best td:first-child::before { content: "\25B2\00a0"; color: var(--accent); }

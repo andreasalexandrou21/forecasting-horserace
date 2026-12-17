@@ -13,7 +13,14 @@ import numpy as np
 import pandas as pd
 from arch import arch_model
 from scipy import stats
+from scipy.stats import jarque_bera, kurtosis, skew
+from statsmodels.stats.diagnostic import (
+    acorr_breusch_godfrey,
+    acorr_ljungbox,
+    het_arch,
+)
 from statsmodels.tsa.arima.model import ARIMA
+from statsmodels.tsa.stattools import adfuller, kpss
 
 from src.ols import ols_horserace as ols
 
@@ -23,6 +30,11 @@ DATA_PATH = Path(__file__).parent / "data" / "greece_10y_monthly.csv"
 FRED_PATH = Path(__file__).parent / "data" / "fred_raw.csv"
 OLS_MODEL = "M3_Diff_NoUnemp"  # selected in src/ols, expanding window
 OLS_NAMES = {"inflation": "infl", "german_yield": "Bund", "interbank": "interbank"}
+INPUT_NAMES = {
+    "inflation": "Inflation",
+    "german_yield": "German 10Y yield",
+    "interbank": "Greek interbank rate",
+}
 MIN_EVAL = 60  # months: at least five years of out-of-sample forecasts
 MIN_EST = 60  # the game keeps at least five years to estimate on
 MAX_EVAL = 78  # ARIMA and GARCH were chosen on the data before the last 78 months
@@ -276,6 +288,30 @@ def mean_race_tests(fc, h):
     return pd.DataFrame(rows).T.rename_axis("Comparison")
 
 
+def mean_verdict(board):
+    """The mean race in plain words: who beats naive, who loses, and what the tests say."""
+    ratio = board["RMSE ratio"].drop("Naive").sort_values()
+    text = []
+    for m, r in ratio.items():
+        if m == ratio.index[0] and r < 1:
+            text.append(f"{m} has the lowest RMSE, {1 - r:.1%} below naive.")
+        elif r < 1:
+            text.append(f"{m} beats naive by {1 - r:.1%}.")
+        else:
+            text.append(f"{m} loses to naive by {r - 1:.1%}.")
+    if ratio.iloc[0] >= 1:
+        text.insert(0, "No model beats naive.")
+    tests = board.attrs["tests"]
+    dm = [m for m in ratio.index if tests.loc[f"{m} vs Naive", "p (squared)"] < 0.05]
+    cw = [m for m in ratio.index if tests.loc[f"{m} vs Naive", "Clark-West p"] < 0.05]
+    text.append(
+        "On squared errors at the 5% level, the Diebold-Mariano test finds "
+        f"{' and '.join(dm) or 'no model'} significantly different from naive, and the "
+        f"Clark-West test favours {' and '.join(cw) or 'no model'} over naive."
+    )
+    return " ".join(text)
+
+
 # Volatility race. Units: variance of the monthly change in 100 x log(yield),
 # i.e. (% change)^2, the scale the ARIMA residuals live on.
 GARCH_LABEL = "ARIMA-GARCH(1,1)-t"
@@ -383,6 +419,176 @@ def run_vol_race(y, n_eval, h):
     return fc, board
 
 
+def vol_verdict(board):
+    """The volatility race in plain words."""
+    g = board.loc["GARCH"]
+    text = []
+    for loss in ("QLIKE", "RMSE"):
+        r, p = g[f"{loss} ratio"], g[f"DM p {loss}"]
+        text.append(
+            f"On {loss}, GARCH {'beats' if r < 1 else 'loses to'} the rolling variance by "
+            f"{abs(r - 1):.1%} ({'' if p < 0.05 else 'not '}significant at the 5% level)."
+        )
+    return " ".join(text)
+
+
+def describe_data(y):
+    """Descriptive statistics of the yield and the OLS inputs, full sample."""
+    raw = load_regressors(y)
+    data = raw[[ols.Y, *INPUT_NAMES]].rename(
+        columns={ols.Y: "Greek 10Y yield", **INPUT_NAMES}
+    )
+    table = pd.DataFrame(
+        {
+            "Mean": data.mean(),
+            "Std dev": data.std(),
+            "Min": data.min(),
+            "Max": data.max(),
+            "Skewness": skew(data),
+            "Kurtosis": kurtosis(data, fisher=False),
+        }
+    )
+    return data.to_timestamp(), table.rename_axis("Series")
+
+
+def unit_root_tests(y):
+    """ADF (H0: unit root) and KPSS (H0: stationary) with a constant, on each series and its
+    first difference, over the sample its model was chosen on."""
+    raw = load_regressors(y).loc[: ols.TRAIN_END]
+    series = {
+        "Log yield (ARIMA)": 100 * np.log(y.iloc[:-DEFAULT_EVAL]),
+        "Yield (OLS)": raw[ols.Y],
+        **{name: raw[c] for c, name in INPUT_NAMES.items()},
+    }
+    rows = {}
+    for name, s in series.items():
+        row = {}
+        for label, x in (("level", s), ("change", s.diff().dropna())):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # KPSS p-values are capped at 0.01 / 0.10
+                row[f"ADF p ({label})"] = adfuller(x, regression="c", autolag="AIC")[1]
+                row[f"KPSS p ({label})"] = kpss(x, regression="c", nlags="auto")[1]
+        one = (
+            row["ADF p (level)"] >= 0.05
+            and row["ADF p (change)"] < 0.05 <= row["KPSS p (change)"]
+        )
+        row["Result"] = "I(1)" if one else "Unclear"
+        rows[name] = row
+    return pd.DataFrame(rows).T.rename_axis("Series")
+
+
+def residual_tests(u, lags, model_df=0, ols_fit=None):
+    """Autocorrelation, ARCH effects and normality of residuals (standardised for GARCH).
+    For a regression, Breusch-Godfrey replaces Ljung-Box on the residuals."""
+    if ols_fit is None:
+        lb = acorr_ljungbox(u, lags=[lags], model_df=model_df)
+        auto = (f"Ljung-Box ({lags} lags)", lb.iloc[0, 0], lb.iloc[0, 1])
+    else:
+        bg, bg_p, _, _ = acorr_breusch_godfrey(ols_fit, nlags=lags)
+        auto = (f"Breusch-Godfrey ({lags} lags)", bg, bg_p)
+    lb2 = acorr_ljungbox(u**2, lags=[lags])
+    lm, lm_p, _, _ = het_arch(u, nlags=lags)
+    jb, jb_p = jarque_bera(u)
+    rows = [
+        (*auto, "Autocorrelation", "No autocorrelation"),
+        (
+            f"Ljung-Box, squared ({lags} lags)",
+            lb2.iloc[0, 0],
+            lb2.iloc[0, 1],
+            "Volatility clusters",
+            "No clustering",
+        ),
+        (f"ARCH-LM ({lags} lags)", lm, lm_p, "ARCH effects", "No ARCH effects"),
+        ("Jarque-Bera", jb, jb_p, "Not normal", "Normal"),
+    ]
+    table = pd.DataFrame(
+        {
+            name: {
+                "Statistic": stat,
+                "p value": p,
+                "Result": rejected if p < 0.05 else passed,
+            }
+            for name, stat, p, rejected, passed in rows
+        }
+    ).T
+    table.loc["Kurtosis"] = [kurtosis(u, fisher=False), np.nan, "Normal = 3"]
+    return table.rename_axis("Test")
+
+
+def coef_table(params, se, pvalues, names):
+    return pd.DataFrame(
+        {
+            "Estimate": np.asarray(params),
+            "Std. error": np.asarray(se),
+            "p value": np.asarray(pvalues),
+        },
+        index=pd.Index(names, name="Coefficient"),
+    )
+
+
+def garch_coefs(fit, names=()):
+    """Coefficients of a GARCH(1,1)-t, with the persistence alpha + beta as the last row."""
+    table = coef_table(
+        fit.params, fit.std_err, fit.pvalues, [*names, "ω", "α", "β", "ν (Student-t)"]
+    )
+    table.loc["α + β"] = [table.loc["α"].iloc[0] + table.loc["β"].iloc[0], np.nan, np.nan]
+    return table
+
+
+def diagnostics(y):
+    """Coefficients, residual tests and residuals of each model, fitted once on the sample it
+    was chosen on: ARIMA and its GARCH up to the evaluation window, OLS up to January 2015."""
+    z = 100 * np.log(y.iloc[:-DEFAULT_EVAL])
+    spec = BOX_JENKINS_SPEC
+    exog = (z.index == spec["dummy"]).astype(float)
+    arima = fit_arima(z, spec["order"], spec["trend"], exog)
+    u = arima.resid.iloc[1:]  # the first residual is just the first level
+    garch = arch_model(u, mean="Zero", vol="GARCH", p=1, q=1, dist="t").fit(disp="off")
+
+    _, data, config = ols_setup()
+    fit = config["fit"]
+    # Newey-West standard errors: the residuals are autocorrelated and heteroskedastic.
+    robust = fit.get_robustcov_results(
+        cov_type="HAC", maxlags=4, use_correction=True, use_t=True
+    )
+    terms = ["Constant"] + [f"Δ {INPUT_NAMES[v]} (t-{lag})" for v, lag in config["terms"]]
+    train = data.loc[fit.resid.index]
+    ols_garch = arch_model(
+        train[ols.DY],
+        x=train[config["features"]],
+        mean="LS",
+        vol="GARCH",
+        p=1,
+        q=1,
+        dist="t",
+        rescale=False,
+    ).fit(disp="off")
+    return {
+        "ARIMA": {
+            "coefs": coef_table(
+                arima.params, arima.bse, arima.pvalues, ["March 2020 dummy", "MA(1)", "σ²"]
+            ),
+            "tests": residual_tests(u, 12, model_df=1),
+            "resid": u,
+        },
+        "GARCH": {
+            "coefs": garch_coefs(garch),
+            "tests": residual_tests(garch.std_resid, 10),
+            "resid": garch.std_resid,
+        },
+        "OLS": {
+            "coefs": coef_table(robust.params, robust.bse, robust.pvalues, terms),
+            "tests": residual_tests(fit.resid, 4, ols_fit=fit),
+            "resid": fit.resid.to_timestamp(),
+        },
+        "OLS-GARCH": {
+            "coefs": garch_coefs(ols_garch, terms),
+            "tests": residual_tests(ols_garch.std_resid, 4),
+            "resid": ols_garch.std_resid.to_timestamp(),
+        },
+    }
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(
         encoding="utf-8"
@@ -436,5 +642,18 @@ if __name__ == "__main__":
     _, rows = ols_garch.forecast(g_raw, g_data, config, [m], None)
     theirs = ols_garch.forecast_m3_garch(g_raw, g_data, config, [m], rows)[0]
     assert np.isclose(ols_direct_forecast(m - 1, 1, garch=True), theirs[m], atol=1e-4)
+    # The verdict must name the winner and the loser the right way round.
+    toy = pd.DataFrame({"RMSE ratio": {"Naive": 1.0, "ARIMA": 0.9, "OLS": 1.2}})
+    toy.attrs["tests"] = pd.DataFrame(
+        {"p (squared)": [0.2, 0.01], "Clark-West p": [0.01, 0.9]},
+        index=["ARIMA vs Naive", "OLS vs Naive"],
+    )
+    text = mean_verdict(toy)
+    assert "ARIMA has the lowest RMSE, 10.0% below" in text and "OLS loses to naive by 20.0%" in text
+    assert "finds OLS significantly" in text and "favours ARIMA over" in text
+    # The OLS diagnostics are the ones src/ols/models_tests_garch.py prints.
+    tests = diagnostics(y)["OLS"]["tests"]["Statistic"]
+    assert np.isclose(tests["Breusch-Godfrey (4 lags)"], 17.5336, atol=1e-3)
+    assert np.isclose(tests["ARCH-LM (4 lags)"], 33.6489, atol=1e-3)
     print(format_ols_spec(config))
     print("horserace self-check passed (including ARIMA and OLS alignment)")

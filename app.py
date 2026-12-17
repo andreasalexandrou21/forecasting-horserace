@@ -29,6 +29,7 @@ from dash.exceptions import PreventUpdate
 import game
 
 from horserace import (
+    BOX_JENKINS_SPEC,
     DEFAULT_EVAL,
     HORIZONS,
     MAX_EVAL,
@@ -36,11 +37,16 @@ from horserace import (
     FRED_PATH,
     GARCH_LABEL,
     VOL_BENCH,
+    describe_data,
+    diagnostics,
     format_arima_spec,
     load_data,
+    mean_verdict,
     qlike,
     run_mean_race,
     run_vol_race,
+    unit_root_tests,
+    vol_verdict,
 )
 
 Y, FILLED = load_data()
@@ -296,6 +302,35 @@ def data_figure(split, show_events):
     )
 
 
+def panels(series, height_gap=0.07):
+    """One small chart per series, stacked on a shared time axis. `series` maps a panel
+    title -> (data, colour, number format)."""
+    fig = make_subplots(
+        rows=len(series),
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=height_gap,
+        subplot_titles=list(series),
+    )
+    for i, (data, colour, fmt) in enumerate(series.values(), 1):
+        fig.add_trace(
+            go.Scatter(
+                x=data.index,
+                y=data,
+                name="",
+                line=dict(color=colour, width=1.4),
+                hovertemplate=fmt,
+            ),
+            row=i,
+            col=1,
+        )
+    fig.update_annotations(
+        x=0, xanchor="left", font=dict(size=12.5, color=T["ink"]), showarrow=False
+    )
+    fig.update_xaxes(unifiedhovertitle_text="<b>%{x|%b %Y}</b>")
+    return base_layout(fig, None).update_layout(showlegend=False, margin_t=32)
+
+
 def race_figure(fc, h):
     """Top: actual vs forecasts. Bottom: each model's error, so misses are visible
     month by month instead of hidden in overlapping lagged lines."""
@@ -513,7 +548,9 @@ def scoreboard(board, best_col="RMSE"):
             + [
                 # ratio cells coloured next to the number: below 1 beats naive
                 html.Td(
-                    ""
+                    v
+                    if isinstance(v, str)
+                    else ""
                     if pd.isna(v)
                     else "<0.001"
                     if "p" in c.split() and v < 0.001
@@ -915,6 +952,103 @@ game_stores = [
     dcc.Interval(id="reveal-tick", interval=120, max_intervals=12, disabled=True),
 ]
 
+# ---- Data and Diagnostics tabs: fixed samples, so they are built once ----------------
+INPUTS, STATS = describe_data(Y)
+DIAG = diagnostics(Y)
+# What each model's tests mean for the race: (title, residual panel title, text).
+DIAG_TEXT = {
+    "ARIMA": (
+        format_arima_spec(BOX_JENKINS_SPEC),
+        "ARIMA residuals (% change)",
+        "No autocorrelation is left, so the mean equation is adequate. The residuals still "
+        "have fat tails and volatility clusters, which is what the GARCH model is for.",
+    ),
+    "GARCH": (
+        GARCH_LABEL,
+        "ARIMA-GARCH standardised residuals",
+        "Fitted to the ARIMA residuals. The volatility clusters are gone. The tails are still "
+        "fatter than normal, which the Student-t errors allow for. α + β is 1, so a shock to "
+        "the variance does not die out and there is no finite long-run variance.",
+    ),
+    "OLS": (
+        "OLS",
+        "OLS residuals (pp)",
+        "None of the inputs is significant, and the residuals show autocorrelation and "
+        "volatility clusters. The standard errors are Newey-West with 4 lags, which allow "
+        "for both.",
+    ),
+    "OLS-GARCH": (
+        "OLS-GARCH(1,1)-t",
+        "OLS-GARCH standardised residuals",
+        "The same regression with GARCH errors. The autocorrelation and the volatility "
+        "clusters are gone, and the German yield becomes significant.",
+    ),
+}
+
+
+def diagnostics_block(name):
+    d, (title, _, text) = DIAG[name], DIAG_TEXT[name]
+    first, last = d["resid"].index[[0, -1]]
+    return [
+        html.H4(title),
+        html.P(
+            f"Sample: {first:%b %Y} to {last:%b %Y}, {len(d['resid'])} monthly changes. {text}",
+            className="hint",
+        ),
+        html.Div(
+            [
+                html.Div(scoreboard(d["coefs"], None), className="scroll"),
+                html.Div(scoreboard(d["tests"], None), className="scroll"),
+            ],
+            className="duo",
+        ),
+    ]
+
+
+diagnostics_tab = dcc.Tab(
+    label="Diagnostics",
+    children=[
+        html.P(
+            "Each model is checked on the data it was chosen on, before any forecast is "
+            "scored, so this tab does not change with the controls. The specifications then "
+            "stay fixed in the race: the ARIMA order from the Box-Jenkins procedure, the OLS "
+            "lags from BIC. Only the coefficients are re-estimated, on an expanding window at "
+            "every forecast origin.",
+            className="hint",
+        ),
+        html.H4("Unit root tests"),
+        html.Div(scoreboard(unit_root_tests(Y), None), className="scroll"),
+        html.P(
+            "p-values. I(1) means one unit root. ADF: the null is a unit root. KPSS: the null is stationarity, and its "
+            "p-values are only tabulated between 0.01 and 0.10. The series have a unit root in "
+            "levels and are stationary in changes, so every model works with changes. KPSS is "
+            "borderline for the level of the log yield, so there the ADF test decides. Log "
+            "yield: to April 2020. Other series: to January 2015.",
+            className="hint",
+        ),
+        html.H4("Residuals"),
+        dcc.Graph(
+            id="resid-fig",
+            figure=panels(
+                {
+                    DIAG_TEXT[m][1]: (d["resid"], color(m), "%{y:.2f}")
+                    for m, d in DIAG.items()
+                }
+            ),
+            config={"displaylogo": False},
+            responsive=True,
+        ),
+        *[block for m in DIAG for block in diagnostics_block(m)],
+        html.P(
+            "Ljung-Box and Breusch-Godfrey: the null is no autocorrelation. Ljung-Box on the "
+            "squared residuals and ARCH-LM: the null is constant variance. Jarque-Bera: the "
+            "null is normality. The result is at the 5% level. GARCH models are tested on "
+            "standardised residuals.",
+            className="hint",
+        ),
+    ],
+)
+
 app = Dash(__name__, title="Forecasting Horserace")
 server = app.server  # gunicorn entry point: gunicorn app:server
 
@@ -930,6 +1064,25 @@ tabs = dcc.Tabs(
                 html.P(
                     "July 2015 is missing in the source (Greek bank holiday and capital controls); "
                     "filled by linear interpolation and marked on the chart.",
+                    className="hint",
+                ),
+                html.H4("OLS inputs"),
+                dcc.Graph(
+                    id="inputs-fig",
+                    figure=panels(
+                        {
+                            f"{c} (%)": (INPUTS[c], T["ink"], "%{y:.2f}%")
+                            for c in INPUTS.columns[1:]
+                        }
+                    ),
+                    config={"displaylogo": False},
+                    responsive=True,
+                ),
+                html.H4("Descriptive statistics"),
+                html.Div(scoreboard(STATS, None), className="scroll"),
+                html.P(
+                    f"Full sample, {N} months, in %. A normal distribution has skewness 0 and "
+                    "kurtosis 3.",
                     className="hint",
                 ),
             ],
@@ -956,6 +1109,7 @@ tabs = dcc.Tabs(
                     className="duo",
                 ),
                 html.H4("Scoreboard"),
+                html.P(id="verdict", className="verdict"),
                 html.Div(id="board"),
                 html.H4("Forecast tests"),
                 html.Div(id="tests-board"),
@@ -990,6 +1144,7 @@ tabs = dcc.Tabs(
                     id="vol-loss-fig", config={"displaylogo": False}, responsive=True
                 ),
                 html.H4("Scoreboard"),
+                html.P(id="vol-verdict", className="verdict"),
                 html.Div(id="vol-board"),
                 html.P(
                     "GARCH forecasts the conditional variance, so it races separately from the "
@@ -1012,6 +1167,7 @@ tabs = dcc.Tabs(
                 ),
             ],
         ),
+        diagnostics_tab,
         play_tab,
     ]
 )
@@ -1083,10 +1239,12 @@ app.layout = html.Div(
     Output("race-fig", "figure"),
     Output("ratio-fig", "figure"),
     Output("loss-fig", "figure"),
+    Output("verdict", "children"),
     Output("board", "children"),
     Output("tests-board", "children"),
     Output("vol-fig", "figure"),
     Output("vol-loss-fig", "figure"),
+    Output("vol-verdict", "children"),
     Output("vol-board", "children"),
     Output("split-text", "children"),
     Output("error", "children"),
@@ -1108,10 +1266,6 @@ def update(n_eval, h, events):
     vol_fc, vol_board = cached_race("vol", n_eval, h)
     split = Y.index[N - n_eval]
     naive = board.loc["Naive"]
-    arima = board.loc["ARIMA"]
-    arima_spec = board.attrs["arima_spec"]
-    arima_label = format_arima_spec(arima_spec)
-    ols = board.loc["OLS"]
     kpis = [
         kpi(
             "Latest yield",
@@ -1119,34 +1273,28 @@ def update(n_eval, h, events):
             f"{Y.iloc[-1] - Y.iloc[-2]:+.2f} pp vs {Y.index[-2]:%b}, {Y.index[-1]:%b %Y}",
             sparkline(Y.iloc[-36:]),
         ),
-        kpi("Sample", f"{N} months", f"{Y.index[0]:%b %Y} to {Y.index[-1]:%b %Y}"),
         kpi(
-            "Estimation / evaluation",
-            f"{N - n_eval} / {n_eval}",
-            f"evaluation from {split:%b %Y} ({n_eval / N:.0%})",
+            "Sample",
+            f"{N} months",
+            f"{N - n_eval} to estimate, {n_eval} to evaluate ({n_eval / N:.0%})",
         ),
         kpi(
             f"Naive RMSE, h={h}",
             f"{naive['RMSE']:.3f} pp",
             f"MAE {naive['MAE']:.3f} pp",
         ),
-        kpi(
-            f"ARIMA RMSE, h={h}",
-            f"{arima['RMSE']:.3f} pp",
-            f"{arima['RMSE ratio']:.3f} × naive",
-        ),
-        kpi(
-            f"OLS RMSE, h={h}",
-            f"{ols['RMSE']:.3f} pp",
-            f"{ols['RMSE ratio']:.3f} × naive",
-        ),
+        *[
+            kpi(
+                f"{m} RMSE, h={h}",
+                f"{board.loc[m, 'RMSE']:.3f} pp",
+                f"{board.loc[m, 'RMSE ratio']:.3f} × naive",
+            )
+            for m in ("ARIMA", "OLS", "OLS-GARCH")
+        ],
     ]
     split_text = (
-        f"Pre-evaluation sample: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. "
-        f"Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}. "
-        f"Initial h={h} forecast origin: {Y.index[N - n_eval - h]:%b %Y}. "
-        f"{arima_label} fixed by Box-Jenkins identification, OLS lags fixed by BIC; all "
-        f"re-estimate their coefficients on an expanding window at every origin."
+        f"Estimation: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. "
+        f"Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}."
     )
     return (
         kpis,
@@ -1154,10 +1302,12 @@ def update(n_eval, h, events):
         race_figure(fc, h),
         ratio_figure(board),
         lossdiff_figure(fc),
+        mean_verdict(board),
         scoreboard(board),
         scoreboard(board.attrs["tests"], None),
         vol_figure(vol_fc, h),
         vol_loss_figure(vol_fc),
+        vol_verdict(vol_board),
         scoreboard(vol_board, "QLIKE"),
         split_text,
         err,
