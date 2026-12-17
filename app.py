@@ -3,6 +3,7 @@
 import hashlib
 import os
 import sqlite3
+import time
 import unicodedata
 from contextlib import closing
 import random
@@ -886,7 +887,7 @@ def leaderboard_table(board):
                 ]
             ),
         ],
-        className="board",
+        className="board scores",
     )
 
 
@@ -929,7 +930,43 @@ play_tab = dcc.Tab(
             className="play",
             hidden=True,
             children=[
-                html.Div(id="round-head", className="round-head"),
+                # Left panel: score and hints while drawing, the results after Submit.
+                html.Div(
+                    className="game-panel",
+                    children=[
+                        html.Div(id="round-head", className="round-head"),
+                        html.Div(
+                            id="hints",
+                            children=[
+                                html.H4("Hints"),
+                                html.Button(
+                                    f"Peek ARIMA (-{game.HINTS['arima']})",
+                                    id="hint-arima",
+                                    className="btn ghost",
+                                ),
+                                html.Button(
+                                    f"Peek OLS (-{game.HINTS['ols']})",
+                                    id="hint-ols",
+                                    className="btn ghost",
+                                ),
+                                html.Button(
+                                    f"Reveal the year (-{game.HINTS['year']})",
+                                    id="hint-year",
+                                    className="btn ghost",
+                                ),
+                            ],
+                        ),
+                        html.Div(
+                            id="reveal-panel",
+                            hidden=True,
+                            style={"display": "none"},
+                            children=[
+                                html.Div(id="score-card", className="score-card"),
+                                html.Button(id="next-btn", className="btn"),
+                            ],
+                        ),
+                    ],
+                ),
                 html.Div(
                     [
                         dcc.Graph(
@@ -945,21 +982,6 @@ play_tab = dcc.Tab(
                     id="draw-controls",
                     className="controls-row",
                     children=[
-                        html.Button(
-                            f"Peek ARIMA (-{game.HINTS['arima']})",
-                            id="hint-arima",
-                            className="btn ghost",
-                        ),
-                        html.Button(
-                            f"Peek OLS (-{game.HINTS['ols']})",
-                            id="hint-ols",
-                            className="btn ghost",
-                        ),
-                        html.Button(
-                            f"Reveal the year (-{game.HINTS['year']})",
-                            id="hint-year",
-                            className="btn ghost",
-                        ),
                         html.Label("Month-12 value (%)", htmlFor="fallback-y"),
                         dcc.Input(id="fallback-y", type="number", step=0.1),
                         html.Button(
@@ -968,15 +990,6 @@ play_tab = dcc.Tab(
                         html.Button(
                             "Submit", id="submit-btn", className="btn", disabled=True
                         ),
-                    ],
-                ),
-                html.Div(
-                    id="reveal-panel",
-                    hidden=True,
-                    style={"display": "none"},
-                    children=[
-                        html.Div(id="score-card", className="score-card"),
-                        html.Button(id="next-btn", className="btn"),
                     ],
                 ),
             ],
@@ -990,13 +1003,38 @@ play_tab = dcc.Tab(
                 html.H4("High scores"),
                 html.Div(id="board-end"),
                 html.Button("Play again", id="again-btn", className="btn"),
+                # Opened and closed by draw.js, which also fills the emoji rain.
+                html.Dialog(
+                    id="end-pop",
+                    children=[
+                        html.Div(className="rain", **{"aria-hidden": "true"}),
+                        html.Div(
+                            [
+                                html.Div(id="pop-body"),
+                                html.Div(
+                                    [
+                                        html.Button(
+                                            "Play again", id="pop-again", className="btn"
+                                        ),
+                                        html.Button(
+                                            "See high scores", className="btn ghost"
+                                        ),
+                                    ],
+                                    className="pop-buttons",
+                                ),
+                            ],
+                            className="pop-card",
+                        ),
+                    ],
+                    **{"aria-label": "Final score"},
+                ),
             ],
         ),
     ],
 )
 game_stores = [
     # Game survives a reload within the tab session; the scores live in the database and this
-    # store only signals that the board changed.
+    # store only signals that a game has just finished.
     dcc.Store(id="game", storage_type="session"),
     dcc.Store(id="leaderboard"),
     dcc.Store(id="user-path"),
@@ -1374,6 +1412,7 @@ def update(n_eval, h, events):
     Output("user-path", "data"),
     Input("start-btn", "n_clicks"),
     Input("again-btn", "n_clicks"),
+    Input("pop-again", "n_clicks"),
     Input("hint-arima", "n_clicks"),
     Input("hint-ols", "n_clicks"),
     Input("hint-year", "n_clicks"),
@@ -1384,9 +1423,9 @@ def update(n_eval, h, events):
     State("game", "data"),
     prevent_initial_call=True,
 )
-def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g):
+def play(_start, _again, _pop, _h1, _h2, _h3, _submit, _next, name, drawn, g):
     trig = ctx.triggered_id
-    if trig in ("start-btn", "again-btn"):
+    if trig in ("start-btn", "again-btn", "pop-again"):
         g = dict(
             name=(name or "").strip()[:20] or "Anonymous",
             cutoffs=random.sample(POOL, game.ROUNDS),
@@ -1421,7 +1460,7 @@ def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g):
         g["phase"] = "end"
         g["note"] = leader_note(g["name"], game_total(g))
         add_score(g["name"], game_total(g))
-        return g, top_scores(), None
+        return g, time.time(), None
     raise PreventUpdate
 
 
@@ -1432,6 +1471,7 @@ def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g):
     Output("round-head", "children"),
     Output("game-fig", "figure"),
     Output("draw-controls", "hidden"),
+    Output("hints", "hidden"),
     Output("hint-arima", "disabled"),
     Output("hint-ols", "disabled"),
     Output("hint-year", "disabled"),
@@ -1443,6 +1483,7 @@ def play(_start, _again, _h1, _h2, _h3, _submit, _next, name, drawn, g):
     Output("reveal-tick", "n_intervals"),
     Output("reveal-tick", "disabled"),
     Output("end-summary", "children"),
+    Output("pop-body", "children"),
     Output("board-start", "children"),
     Output("board-end", "children"),
     Input("game", "data"),
@@ -1454,15 +1495,23 @@ def render_game(g, _changed, drawn):
     boards = [leaderboard_table(board), leaderboard_table(board)]
     phase = (g or {}).get("phase", "start")
     out = [phase != "start", phase not in ("draw", "reveal"), phase != "end"]
-    out += [no_update] * 14
+    out += [no_update] * 16
     if phase == "end":
-        out[16] = [
+        emojis, text = game.verdict(game_total(g))
+        note = g.get("note")
+        out[17] = [
             html.H3(f"{g['name']}, final score {game_total(g)}"),
-            html.P(game.verdict(game_total(g)), className="verdict"),
-            html.P(g.get("note"), className="verdict"),
+            html.P(text, className="verdict"),
+            html.P(note, className="verdict"),
+        ]
+        out[18] = [
+            html.Div(emojis, className="pop-emoji", **{"aria-hidden": "true"}),
+            html.Div(game_total(g), className="pop-score"),
+            html.P(text, className="pop-text"),
+            html.P(note, className="pop-note") if note else None,
         ]
     if phase not in ("draw", "reveal"):
-        out[15] = True
+        out[16] = True
         return out + boards
     r, c = g["round"], g["cutoffs"][g["round"]]
     text = f"Round {r + 1} of {game.ROUNDS}. Score {game_total(g)}."
@@ -1509,9 +1558,10 @@ def render_game(g, _changed, drawn):
         ],
         className="board",
     )
-    out[3:13] = [
+    out[3:14] = [
         head,
         game_figure(g, drawn),
+        phase != "draw",
         phase != "draw",
         "arima" in g["hints"],
         "ols" in g["hints"],
@@ -1523,13 +1573,14 @@ def render_game(g, _changed, drawn):
     ]
     if phase == "reveal":
         dates = Y.index[c : c + game.STEPS + 1]
-        out[13] = {
+        out[14] = {
             "x": [f"{d:%Y-%m-%d}" for d in dates],
             "y": Y.iloc[c : c + game.STEPS + 1].tolist(),
+            "great": g["results"][-1]["total"] >= game.GREAT_ROUND,
         }
-        out[14:16] = [0, False]
+        out[15:17] = [0, False]
     else:
-        out[15] = True
+        out[16] = True
     return out + boards
 
 
@@ -1549,6 +1600,13 @@ app.clientside_callback(
     Output("reveal-panel", "style"),
     Input("reveal-tick", "n_intervals"),
     State("reveal-data", "data"),
+    prevent_initial_call=True,
+)
+app.clientside_callback(
+    ClientsideFunction("game", "finish"),
+    Output("end-pop", "className"),
+    Input("pop-body", "children"),
+    State("leaderboard", "data"),
     prevent_initial_call=True,
 )
 if __name__ == "__main__":

@@ -100,6 +100,36 @@
   document.addEventListener("pointerup", end, true);
   document.addEventListener("pointercancel", end, true);
 
+  // A few dozen emojis at random places and speeds; style.css animates them.
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  function emojis(box, set, n, vars) {
+    box.replaceChildren(...Array.from({ length: n }, (_, i) => {
+      const s = document.createElement("span");
+      s.textContent = set[i % set.length];
+      for (const [k, v] of Object.entries(vars())) s.style.setProperty(k, v);
+      return s;
+    }));
+  }
+  // Great round (GREAT_ROUND in game.py): emojis fly out from the middle of the chart, then remove themselves.
+  function burst(el) {
+    const r = el.getBoundingClientRect(), box = document.createElement("div");
+    box.className = "burst";
+    box.style.left = r.left + r.width / 2 + "px";
+    box.style.top = r.top + r.height / 2 + "px";
+    emojis(box, ["🎉", "⭐", "🎊"], 24, () => {
+      const a = rnd(0, 2 * Math.PI), d = rnd(90, 260);
+      return { "--dx": Math.cos(a) * d + "px", "--dy": Math.sin(a) * d + "px", "--turn": rnd(-360, 360) + "deg" };
+    });
+    document.body.append(box);
+    setTimeout(() => box.remove(), 1500);
+  }
+  // Both pop-up buttons, and a click outside the card, close it. Esc is native.
+  document.addEventListener("click", (e) => {
+    const pop = e.target.closest && e.target.closest("#end-pop");
+    if (pop && (e.target === pop || e.target.closest("button"))) pop.close();
+  });
+  let finished = null; // the last game whose pop-up was shown
+
   window.dash_clientside = Object.assign({}, window.dash_clientside, {
     game: {
       // Keyboard fallback: a straight line from today's value to the typed month-12 value.
@@ -126,7 +156,22 @@
         if (k < data.x.length - 1) return hidden;
         const models = gd.data.map((t, j) => (t.meta === "model" ? j : -1)).filter((j) => j >= 0);
         Plotly.restyle(gd, { visible: true }, models);
+        if (data.great) burst(gd);
         return {};
+      },
+      // Open the pop-up once per finished game: not on a reload or when the tab is reopened.
+      finish: function (_body, stamp) {
+        const pop = document.getElementById("end-pop");
+        if (pop && stamp && stamp !== finished) {
+          finished = stamp;
+          const set = Array.from(pop.querySelector(".pop-emoji").textContent);
+          emojis(pop.querySelector(".rain"), set, 36, () => ({
+            left: rnd(0, 96) + "%", "font-size": rnd(20, 40) + "px",
+            "animation-duration": rnd(2.5, 5) + "s", "animation-delay": rnd(0, 2) + "s",
+          }));
+          pop.showModal();
+        }
+        return window.dash_clientside.no_update;
       },
     },
   });

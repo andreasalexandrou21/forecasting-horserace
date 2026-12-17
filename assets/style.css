@@ -163,17 +163,35 @@ main { min-width: 0; }
    so a finger drag there scrolled the page and cancelled the stroke. */
 #game-fig .js-plotly-plot { touch-action: none; }
 .play { background: var(--card); border-radius: 0 0 8px 8px; padding: 16px 20px; }
-/* Game chart with the last 12 months beside it, the table as tall as the chart. */
+/* The game does not use the controls or the cards: without them it fits on one laptop screen.
+   Only the open tab is in the page, so .play exists only on the Play tab. */
+.body:has(.play) { grid-template-columns: minmax(0, 1fr); }
+.body:has(.play) :is(.sidebar, #kpis) { display: none; }
+.scores :is(th, td):nth-child(2) { text-align: left; }
+/* Left: score, hints, results. Right: the chart with the last 12 months beside it. */
+#round-view { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 0 20px; }
+.game-panel { grid-row: span 2; }
+#hints .btn { display: block; width: 100%; margin-bottom: 8px; }
+#next-btn { width: 100%; }
 .chart-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
 #data-table .board { height: 400px; margin: 0; font-size: 13px; }
 #data-table .board th, #data-table .board td { padding: 2px 10px; }
-/* Phones: no room beside the chart, so the table turns into one row that swipes sideways. */
+/* Phones: one column (score, chart, Submit, hints), and the table is one row that swipes sideways. */
 @media (max-width: 900px) {
-  .chart-row { grid-template-columns: minmax(0, 1fr); }
-  #data-table { overflow-x: auto; }
-  #data-table .board { height: auto; }
+  #round-view, .chart-row { grid-template-columns: minmax(0, 1fr); }
+  .game-panel { display: contents; }
+  #hints, #reveal-panel { order: 1; }
+  /* right-to-left box, so it opens scrolled to the newest months */
+  #data-table { overflow-x: auto; direction: rtl; }
+  #data-table .board { height: auto; width: max-content; direction: ltr; }
   #data-table :is(table, thead, tbody) { display: flex; }
   #data-table tr { display: flex; flex-direction: column; flex: none; }
+  #data-table thead { position: sticky; left: 0; background: var(--card); }
+  #game-fig { height: 280px !important; } /* Submit stays on the screen */
+  /* After Submit: no table, and Next round always in reach. */
+  #round-view:has(#reveal-panel:not([hidden])) #data-table { display: none; }
+  #reveal-panel { padding-bottom: 48px; }
+  #next-btn { position: fixed; left: 12px; right: 12px; bottom: 12px; width: auto; z-index: 5; padding: 12px; }
 }
 .controls-row { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; margin: 8px 0; }
 .play h4 { margin: 18px 0 8px; }
@@ -204,7 +222,7 @@ main { min-width: 0; }
 .controls-row .dash-input-container { width: 150px; flex: none; }
 .controls-row #submit-btn { margin-left: auto; }
 
-.round-head { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-weight: 600; color: var(--heading); margin-bottom: 4px; }
+.round-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-weight: 600; color: var(--heading); margin-bottom: 4px; }
 .dots { display: inline-flex; gap: 6px; }
 .dot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; transition: background-color 0.3s, border-color 0.3s; }
 .dot.played { background: var(--navy); border-color: var(--navy); }
@@ -212,14 +230,37 @@ main { min-width: 0; }
 .dot.current { border-color: var(--navy); }
 .streak { font-size: 13px; font-weight: 600; color: #6b5200; background: #fdf3c4; border: 1px solid var(--gold); border-radius: 999px; padding: 2px 10px; }
 
-.score-card { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; margin: 12px 0; }
-.breakdown { list-style: none; margin: 4px 0; padding: 12px 16px; background: var(--bg); border-radius: 8px; font-variant-numeric: tabular-nums; min-width: 180px; }
+.score-card { margin: 4px 0 8px; }
+.score-card .board { width: 100%; margin: 0 0 8px; }
+.score-card .board :is(th, td) { padding: 5px 6px; }
+.breakdown { list-style: none; margin: 4px 0; padding: 8px 12px; background: var(--bg); border-radius: 8px; font-variant-numeric: tabular-nums; }
 .breakdown li { display: flex; justify-content: space-between; padding: 2px 0; font-size: 14px; }
 /* the last two lines (round and game totals) carry the result */
 .breakdown li:nth-last-child(-n+2) { font-weight: 700; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 4px; }
 .breakdown li:last-child { border-top: none; margin-top: 0; padding-top: 2px; }
 details { margin: 8px 0; font-size: 14px; }
 details summary { cursor: pointer; color: var(--navy); }
+
+/* End-of-game pop-up: the dialog fills the screen, emojis fall behind the card. */
+#end-pop { width: 100vw; height: 100dvh; max-width: none; max-height: none; box-sizing: border-box; margin: 0; padding: 16px; border: 0; background: none; overflow: hidden; }
+#end-pop[open] { display: grid; place-items: center; }
+#end-pop::backdrop { background: rgba(0, 37, 66, 0.6); animation: fade 0.3s; }
+.pop-card { position: relative; box-sizing: border-box; width: min(440px, 100%); padding: 28px 24px; border-radius: 16px; border-top: 6px solid var(--gold); background: var(--card); text-align: center; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35); animation: pop 0.6s ease-out; }
+.pop-emoji { font-size: 64px; line-height: 1.2; animation: wobble 0.9s ease-in-out 0.5s 2; }
+.pop-score { font-size: 52px; font-weight: 800; line-height: 1.2; color: var(--heading); font-variant-numeric: tabular-nums; }
+.pop-text { margin: 8px 0; font-size: 18px; line-height: 1.4; }
+.pop-note { margin: 12px 0 0; padding: 8px 12px; border: 1px solid var(--gold); border-radius: 8px; background: #fdf3c4; color: #6b5200; font-weight: 600; }
+.pop-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 20px; }
+/* Invisible unless animated, so "reduce motion" leaves no emojis hanging. */
+.rain { position: absolute; inset: 0; pointer-events: none; }
+.rain span { position: absolute; top: -60px; opacity: 0; animation: fall 4s linear infinite; }
+.burst { position: fixed; z-index: 10; pointer-events: none; }
+.burst span { position: absolute; font-size: 28px; opacity: 0; animation: fly 1.3s ease-out; }
+@keyframes pop { 0% { opacity: 0; transform: scale(0.3); } 55% { opacity: 1; transform: scale(1.08); } 78% { transform: scale(0.96); } 100% { transform: none; } }
+@keyframes wobble { 25% { transform: rotate(-12deg) scale(1.1); } 75% { transform: rotate(12deg) scale(1.1); } }
+@keyframes fall { 0% { opacity: 1; transform: none; } 100% { opacity: 1; transform: translateY(calc(100dvh + 120px)) rotate(360deg); } }
+@keyframes fly { 0% { opacity: 1; transform: scale(0.4); } 70% { opacity: 1; } 100% { opacity: 0; transform: translate(var(--dx), var(--dy)) rotate(var(--turn)); } }
+@keyframes fade { from { opacity: 0; } }
 
 /* Transitions: views, tab panels and the score card fade in as they appear. */
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
