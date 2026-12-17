@@ -18,13 +18,14 @@ from statsmodels.tsa.arima.model import ARIMA
 from src.ols import ols_horserace as ols
 
 DATA_PATH = Path(__file__).parent / "data" / "greece_10y_monthly.csv"
-# Regressors for the team OLS. Their script reads data/fred_raw_v2.csv (not committed); M3
-# only needs inflation, Bund and interbank, which are all in fred_raw.csv.
+# Regressors for the team OLS. Their scripts read data/fred_raw_v2.csv, the same series plus
+# VIX and manufacturing; M3 only needs inflation, Bund and interbank.
 FRED_PATH = Path(__file__).parent / "data" / "fred_raw.csv"
 OLS_MODEL = "M3_Diff_NoUnemp"  # their pick, with the Expanding window
 OLS_NAMES = {"inflation": "infl", "german_yield": "Bund", "interbank": "interbank"}
 MIN_EVAL = 60  # brief 2.1: at least 60 monthly out-of-sample forecasts
-MIN_EST = 60  # our choice: keep at least 5 years to estimate on
+MIN_EST = 60  # our choice: the game keeps at least 5 years to estimate on
+MAX_EVAL = 78  # ARIMA and GARCH were chosen on the data before the last 78 months (brief 2.3)
 HORIZONS = (1, 3)  # brief 2.3: h=1 mandatory, h=3 extra credit for monthly data
 DEFAULT_EVAL = 78  # last ~25% of 310 months (brief: 20-30% is a reasonable default)
 # Identified on the initial estimation sample by the Box-Jenkins workflow in
@@ -55,7 +56,7 @@ def load_data(path=DATA_PATH):
     return y.interpolate(), filled
 
 
-def check_inputs(n_obs, n_eval, h):
+def check_inputs(n_eval, h):
     """Raise ValueError with a readable message instead of letting the app crash."""
     if h not in HORIZONS:
         raise ValueError(f"Horizon must be one of {HORIZONS}, got {h}.")
@@ -63,12 +64,10 @@ def check_inputs(n_obs, n_eval, h):
         raise ValueError(
             f"Evaluation window must hold at least {MIN_EVAL} forecasts, got {n_eval}."
         )
-    first_origin_size = n_obs - n_eval - h + 1
-    if first_origin_size < MIN_EST:
+    if n_eval > MAX_EVAL:
         raise ValueError(
-            f"Evaluation window of {n_eval} leaves {first_origin_size} months available "
-            f"at the first h={h} forecast origin "
-            f"(need at least {MIN_EST}). Sample has {n_obs} months."
+            f"Evaluation window can hold at most {MAX_EVAL} forecasts, got {n_eval}: "
+            "the models were chosen on the data before that."
         )
 
 
@@ -192,31 +191,44 @@ def ols_direct_frame(h):
     return frame
 
 
-def ols_direct_forecast(origin, h):
+def ols_direct_forecast(origin, h, garch=False):
     """Level forecast for origin+h (Periods) from a direct h-step fit on rows up to origin.
     Expanding window from their TRAIN_START, same rows as theirs (complete on every
-    candidate lag)."""
+    candidate lag). garch=True: same regression, estimated jointly with GARCH(1,1)-t errors."""
     raw, _, config = ols_setup()
     frame = ols_direct_frame(h)
     train = frame.loc[ols.TRAIN_START : origin].dropna(
         subset=["target", *config["required"][1:]]
     )
-    fit = ols.make_fitter(train, "target", config["features"]).fit()
     x = frame.loc[[origin + h], config["features"]]
     x.insert(0, "const", 1.0)
+    if garch:
+        fit = arch_model(
+            train["target"],
+            x=train[config["features"]],
+            mean="LS",
+            vol="GARCH",
+            p=1,
+            q=1,
+            dist="t",
+            rescale=False,
+        ).fit(disp="off")
+        beta = fit.params.iloc[: x.shape[1]]  # mean equation: const, then the regressors
+        return raw.at[origin, ols.Y] + float(x.iloc[0].to_numpy() @ beta.to_numpy())
+    fit = ols.make_fitter(train, "target", config["features"]).fit()
     return raw.at[origin, ols.Y] + float(fit.predict(x).iloc[0])
 
 
-def expanding_ols_forecast(y, n_eval, h):
+def expanding_ols_forecast(y, n_eval, h, garch=False):
     """Direct h-step OLS on their M3 terms, coefficients re-estimated at every origin."""
     months = y.index[-n_eval:]
-    values = [ols_direct_forecast(m - h, h) for m in months.to_period("M")]
-    return pd.Series(values, index=months, name="OLS"), ols_setup()[2]
+    values = [ols_direct_forecast(m - h, h, garch) for m in months.to_period("M")]
+    return pd.Series(values, index=months), ols_setup()[2]
 
 
 def run_mean_race(y, n_eval, h):
     """Forecasts over the evaluation window and the scoreboard (losses and ratios vs naive)."""
-    check_inputs(len(y), n_eval, h)
+    check_inputs(n_eval, h)
     arima, arima_spec = expanding_arima_forecast(y, n_eval, h)
     ols_fc, ols_spec = expanding_ols_forecast(y, n_eval, h)
     fc = pd.DataFrame(
@@ -225,6 +237,7 @@ def run_mean_race(y, n_eval, h):
             "Naive": naive_forecast(y, n_eval, h),
             "ARIMA": arima,
             "OLS": ols_fc,
+            "OLS-GARCH": expanding_ols_forecast(y, n_eval, h, garch=True)[0],
         }
     )
     models = [c for c in fc.columns if c != "Actual"]
@@ -236,17 +249,30 @@ def run_mean_race(y, n_eval, h):
     ).T
     board["RMSE ratio"] = board["RMSE"] / board.loc["Naive", "RMSE"]
     board["MAE ratio"] = board["MAE"] / board.loc["Naive", "MAE"]
-    # Equal predictive accuracy: ARIMA loss minus naive loss has zero mean.
-    # The common evaluation dates give paired errors; h-step forecasts can overlap.
-    arima_err = fc["Actual"] - fc["ARIMA"]
-    naive_err = fc["Actual"] - fc["Naive"]
-    board["DM p squared"] = np.nan
-    board["DM p absolute"] = np.nan
-    board.loc["ARIMA", "DM p squared"] = dm_test(arima_err**2, naive_err**2, h)[1]
-    board.loc["ARIMA", "DM p absolute"] = dm_test(abs(arima_err), abs(naive_err), h)[1]
+    board.attrs["tests"] = mean_race_tests(fc, h)
     board.attrs["arima_spec"] = arima_spec
     board.attrs["ols_spec"] = ols_spec
     return fc, board
+
+
+def mean_race_tests(fc, h):
+    """Each model against naive, then the two mean models against each other (brief 2.4).
+    Negative DM statistic = the first model has the lower loss."""
+    pairs = [(m, "Naive") for m in ("ARIMA", "OLS", "OLS-GARCH")] + [("ARIMA", "OLS")]
+    rows = {}
+    for a, b in pairs:
+        e_a, e_b = fc["Actual"] - fc[a], fc["Actual"] - fc[b]
+        sq_stat, sq_p = dm_test(e_a**2, e_b**2, h)
+        abs_stat, abs_p = dm_test(abs(e_a), abs(e_b), h)
+        rows[f"{a} vs {b}"] = {
+            "DM squared": sq_stat,
+            "DM p squared": sq_p,
+            "DM absolute": abs_stat,
+            "DM p absolute": abs_p,
+            # Clark-West only applies when b is a special case of a, as the random walk is.
+            "CW p": cw_test(fc["Actual"], fc[b], fc[a], h)[1] if b == "Naive" else np.nan,
+        }
+    return pd.DataFrame(rows).T.rename_axis("Comparison")
 
 
 # Volatility race (brief 2.2, 2.4). Units: variance of the monthly change in 100 x log(yield),
@@ -261,19 +287,34 @@ def qlike(f, proxy):
     return proxy / f - np.log(proxy / f) - 1
 
 
+def long_run_variance(d, h):
+    """Newey-West long-run variance of d with max(h-1, 1) lags (L12 s.27-28)."""
+    n, lags = len(d), max(h - 1, 1)
+    e = d - d.mean()
+    return np.sum(e**2) / n + 2 * sum(
+        (1 - j / (lags + 1)) * np.sum(e[j:] * e[:-j]) / n for j in range(1, lags + 1)
+    )
+
+
 def dm_test(loss_a, loss_b, h):
     """Diebold-Mariano on d = loss_a - loss_b with a Newey-West variance (max(h-1, 1) lags)
     and the Harvey-Leybourne-Newbold small-sample correction, t(n-1) p-value (two-sided).
     Negative statistic = model a has the lower loss."""
     d = np.asarray(loss_a) - np.asarray(loss_b)
-    n, lags = len(d), max(h - 1, 1)
-    e = d - d.mean()
-    v = np.sum(e**2) / n + 2 * sum(
-        (1 - j / (lags + 1)) * np.sum(e[j:] * e[:-j]) / n for j in range(1, lags + 1)
-    )
+    n = len(d)
     hln = np.sqrt((n + 1 - 2 * h + h * (h - 1) / n) / n)
-    stat = hln * d.mean() / np.sqrt(v / n)
+    stat = hln * d.mean() / np.sqrt(long_run_variance(d, h) / n)
     return float(stat), float(2 * stats.t.sf(abs(stat), n - 1))
+
+
+def cw_test(actual, small, big, h):
+    """Clark-West test for nested models (L12 s.30-32), e.g. the random walk inside ARIMA.
+    The last term removes the noise from estimating the bigger model's extra parameters.
+    One-sided normal p-value: small p = the bigger model forecasts better."""
+    f = (actual - small) ** 2 - (actual - big) ** 2 + (small - big) ** 2
+    f = np.asarray(f)
+    stat = f.mean() / np.sqrt(long_run_variance(f, h) / len(f))
+    return float(stat), float(stats.norm.sf(stat))
 
 
 def arima_garch_origin(z, origin, h, spec=None):
@@ -306,7 +347,7 @@ def run_vol_race(y, n_eval, h):
     ARIMA forecast errors over s-h+1..s, each from a fit at its own origin (so leakage-free).
     Benchmark: mean of the last 60 squared residuals, times h.
     """
-    check_inputs(len(y), n_eval, h)
+    check_inputs(n_eval, h)
     z = 100 * np.log(y)
     first = len(y) - n_eval
     err, garch, bench = {}, {}, {}
@@ -352,7 +393,7 @@ if __name__ == "__main__":
     assert naive_forecast(s, 2, 1).tolist() == [2.0, 4.0]
     assert naive_forecast(s, 2, 2).tolist() == [1.0, 2.0]
     assert rmse([3.0, 4.0]) == np.sqrt(12.5) and mae([-3.0, 4.0]) == 3.5
-    for bad in [(310, 10, 1), (310, 300, 1), (310, 80, 2)]:
+    for bad in [(10, 1), (84, 1), (300, 1), (78, 2)]:
         try:
             check_inputs(*bad)
             raise AssertionError(f"accepted {bad}")
@@ -380,5 +421,19 @@ if __name__ == "__main__":
     a, b = rng.normal(size=200) ** 2, rng.normal(size=200) ** 2
     stat, p = dm_test(a, b + 1, 3)  # a has the lower loss: negative and significant
     assert stat < 0 and p < 0.01 and dm_test(a, b, 1)[1] > 0.05
+    # Clark-West: a bigger model with real signal beats the small one, pure noise does not.
+    signal, noise = rng.normal(size=200), rng.normal(size=200)
+    actual = signal + rng.normal(size=200)
+    assert cw_test(actual, 0 * actual, signal, 1)[1] < 0.01
+    assert cw_test(actual, 0 * actual, noise, 1)[1] > 0.05
+    from src.ols import models_tests_garch as ols_garch
+
+    # At h=1 the OLS-GARCH forecast is the one from Sooraj and Abhin's script.
+    m = pd.Period("2025-11", freq="M")
+    g_raw = ols_garch.load_data()
+    g_data = ols_garch.build_features(g_raw, ols_garch.BASE_DIFF)
+    _, rows = ols_garch.forecast(g_raw, g_data, config, [m], None)
+    theirs = ols_garch.forecast_m3_garch(g_raw, g_data, config, [m], rows)[0]
+    assert np.isclose(ols_direct_forecast(m - 1, 1, garch=True), theirs[m], atol=1e-4)
     print(format_ols_spec(config))
     print("horserace self-check passed (including ARIMA and OLS alignment)")

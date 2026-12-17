@@ -31,6 +31,7 @@ import game
 from horserace import (
     DEFAULT_EVAL,
     HORIZONS,
+    MAX_EVAL,
     MIN_EVAL,
     FRED_PATH,
     GARCH_LABEL,
@@ -79,6 +80,7 @@ COLORS = {
     "Naive": "#888888",
     "OLS": "#0072B2",
     "ARIMA": "#D55E00",
+    "OLS-GARCH": "#CC79A7",
     "GARCH": "#009E73",
     VOL_BENCH: "#888888",
 }
@@ -513,8 +515,10 @@ def vol_loss_figure(fc):
 
 
 def scoreboard(board, best_col="RMSE"):
-    best = board[best_col].idxmin()
-    head = html.Tr([html.Th("Model")] + [html.Th(c) for c in board.columns])
+    best = board[best_col].idxmin() if best_col else None
+    head = html.Tr(
+        [html.Th(board.index.name or "Model")] + [html.Th(c) for c in board.columns]
+    )
     rows = [
         html.Tr(
             [html.Td(m)]
@@ -543,17 +547,18 @@ controls = html.Details(
         dcc.Slider(
             id="n-eval",
             min=MIN_EVAL,
-            max=N // 2,
+            max=MAX_EVAL,
             step=6,
             value=DEFAULT_EVAL,
-            marks={v: str(v) for v in range(MIN_EVAL, N // 2 + 1, 30)},
+            marks={v: str(v) for v in range(MIN_EVAL, MAX_EVAL + 1, 6)},
             tooltip={"placement": "bottom", "always_visible": False},
             allow_direct_input=False,
             persistence=True,
             persistence_type="session",
         ),
         html.P(
-            f"At least {MIN_EVAL} forecasts (brief); the rest of the sample is the estimation window.",
+            f"At least {MIN_EVAL} forecasts (brief) and at most {MAX_EVAL}, because the models were "
+            "chosen on the data before that. The rest of the sample is the estimation window.",
             className="hint",
         ),
         html.Label("Forecast horizon h (months)", htmlFor="h"),
@@ -958,6 +963,8 @@ tabs = dcc.Tabs(
                 ),
                 html.H4("Scoreboard"),
                 html.Div(id="board"),
+                html.H4("Forecast tests"),
+                html.Div(id="tests-board"),
                 html.P(
                     "Ratio = model loss / naive loss. Below 1 beats the naive random walk. "
                     "Best RMSE marked. ARIMA(0,1,1) on the log yield with a March 2020 dummy "
@@ -965,9 +972,13 @@ tabs = dcc.Tabs(
                     "window, then re-estimated at every forecast origin. OLS is Sooraj and "
                     "Dylan's M3: the change in the yield on lagged changes in inflation, the "
                     "Bund yield and the interbank rate (lags chosen by BIC on 2001-2015), "
-                    "direct h-step, re-estimated on an expanding window. DM p values test "
-                    "ARIMA against naive using squared and absolute forecast errors "
-                    "(two-sided, Newey-West variance and small-sample correction).",
+                    "direct h-step, re-estimated on an expanding window. OLS-GARCH is the same "
+                    "regression estimated jointly with a GARCH(1,1) with Student-t errors. "
+                    "DM: Diebold-Mariano on squared and absolute errors (two-sided, Newey-West "
+                    "variance, small-sample correction); a negative statistic means the first "
+                    "model has the lower loss. CW: Clark-West on squared errors (one-sided), for "
+                    "a benchmark that is a special case of the model, as the random walk is "
+                    "here (Lecture 12); a small p means the model beats naive.",
                     className="hint",
                 ),
             ],
@@ -1068,6 +1079,7 @@ app.layout = html.Div(
     Output("ratio-fig", "figure"),
     Output("loss-fig", "figure"),
     Output("board", "children"),
+    Output("tests-board", "children"),
     Output("vol-fig", "figure"),
     Output("vol-loss-fig", "figure"),
     Output("vol-board", "children"),
@@ -1129,7 +1141,7 @@ def update(n_eval, h, events):
         f"Pre-evaluation sample: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. "
         f"Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}. "
         f"Initial h={h} forecast origin: {Y.index[N - n_eval - h]:%b %Y}. "
-        f"{arima_label} fixed by Box-Jenkins identification, OLS lags fixed by BIC; both "
+        f"{arima_label} fixed by Box-Jenkins identification, OLS lags fixed by BIC; all "
         f"re-estimate their coefficients on an expanding window at every origin."
     )
     return (
@@ -1139,6 +1151,7 @@ def update(n_eval, h, events):
         ratio_figure(board),
         lossdiff_figure(fc),
         scoreboard(board),
+        scoreboard(board.attrs["tests"], None),
         vol_figure(vol_fc, h),
         vol_loss_figure(vol_fc),
         scoreboard(vol_board, "QLIKE"),

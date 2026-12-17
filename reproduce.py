@@ -2,6 +2,7 @@
 
 import sys
 
+from src.ols import models_tests_garch
 from horserace import (
     DEFAULT_EVAL,
     HORIZONS,
@@ -37,6 +38,8 @@ if __name__ == "__main__":
             "expanding-window coefficient re-estimation"
         )
         print(board.round(4).to_string())
+        print("\nForecast tests (DM two-sided, negative = first model better; CW one-sided)")
+        print(board.attrs["tests"].round(4).to_string())
     for h in HORIZONS:
         _, board = run_vol_race(y, DEFAULT_EVAL, h)
         print(f"\nVolatility race, h={h}, evaluation window {DEFAULT_EVAL} months")
@@ -45,3 +48,7 @@ if __name__ == "__main__":
             "proxy = squared one-step ARIMA errors summed over the horizon"
         )
         print(board.round(4).to_string())
+    print(
+        "\nRobustness: OLS diagnostics and OLS-GARCH on their own window, 2015-02 to 2025-11"
+    )
+    models_tests_garch.main()
