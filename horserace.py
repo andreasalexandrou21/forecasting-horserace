@@ -46,7 +46,7 @@ def load_data(path=DATA_PATH):
     """Monthly yield series (%), plus the dates that were missing and got filled.
 
     July 2015 is missing in the OECD series (Greek bank holiday and capital controls).
-    Filled by linear interpolation for now; the team may prefer another rule (brief FAQ: document it).
+    Filled by linear interpolation.
     """
     y = pd.read_csv(path, parse_dates=["date"], index_col="date")[
         "greece_10y_yield_pct"

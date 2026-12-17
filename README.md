@@ -84,7 +84,7 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 - **Sample:** January 2001 (Greece joins the euro) to October 2026, 310 months.
 - **Download date:** see `data/DOWNLOADED.txt`.
 - **Missing values:** July 2015 is missing in the source (Greek bank holiday and capital
-  controls). Currently filled by linear interpolation; to be confirmed by the team.
+  controls). Filled by linear interpolation.
 - Monthly series, so no non-trading days to handle.
 - **OLS regressors:** inflation, the German 10Y (Bund) and the interbank rate come from
   `data/fred_raw.csv`. `src/ols` reads `data/fred_raw_v2.csv`, the same series plus the VIX
