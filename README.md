@@ -9,7 +9,8 @@ race to forecast the monthly Greek 10-year government bond yield, against a naiv
   variance, with Diebold-Mariano tests.
 - **Diagnostics:** unit root tests, coefficients and residual tests for every model.
 - **Beat the Model:** a game in which the player draws the next 12 months of the yield and is
-  scored against the models.
+  scored against the models. High scores show each player once, with the best score and the number
+  of games.
 
 `reproduce.py` prints the numbers shown in the app.
 
@@ -147,12 +148,17 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 - **Game points:** beating a model pays 100 / (its mean 12-month path MAE / naive's),
   rounded to 5, over every playable cutoff, so Naive pays 100 and a harder model pays more.
   Currently Naive 100, ARIMA 100, OLS 95.
+- **High scores:** every game is saved; the table groups them by name, ignoring capitals, accents
+  and extra spaces. Names are not protected, and all games without a name share "Anonymous".
 - **Diagnostics:** `diagnostics` and `unit_root_tests` in `horserace.py` check each model on the
   data it was chosen on: ARIMA and its GARCH up to April 2020, OLS and OLS-GARCH on August 2001 to
   January 2015. ADF and KPSS, Ljung-Box (Breusch-Godfrey for the OLS), Ljung-Box on the squared
   residuals, ARCH-LM and Jarque-Bera. The ARIMA residuals have no autocorrelation but keep ARCH
   effects, which the GARCH removes. The OLS standard errors are Newey-West with 4 lags.
 - **Losses:** RMSE and MAE, plus each model's ratio to the naive loss (below 1 beats naive).
+- **R² vs naive (mean race):** 1 - MSE model / MSE naive, above 0 beats naive. The usual R² compares
+  with the sample mean and is high for any slow-moving series. At 78 months, h=1: ARIMA 0.120,
+  OLS-GARCH 0.043, OLS -0.173; h=3: 0.009, -0.024, -0.060.
 
 ## Adding a model
 

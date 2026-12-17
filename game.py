@@ -31,6 +31,15 @@ SKILL_MAX = 200  # bonus at zero error, falling to 0 at the best model's error
 STREAK_AFTER = 2  # rounds in a row beating every model before the multiplier kicks in
 STREAK_MULT = 1.5
 HINTS = {"arima": 75, "ols": 75, "year": 50}  # cost of each paid hint
+GREAT_ROUND = 350  # round points for the emoji burst; a casual player gets there 1 time in 8
+# End-of-game emojis and message: the first row whose minimum score is reached.
+VERDICTS = [
+    (1500, "🏆💰", "Well done, Warren Buffett. The models want your autograph."),
+    (1000, "🚀💸", "Hedge fund material. Keep this up and ARIMA is out of a job."),
+    (600, "📈👏", "Solid analyst work. You did better than most flat lines."),
+    (300, "😐🎲", "About what a flat line scores. The random walk sends its regards."),
+    (-np.inf, "📉🤡", "Have you considered a marketing major?"),
+]
 
 CACHE = Path(__file__).parent / ".cache"
 
@@ -133,6 +142,10 @@ def score_round(user, actual, models, hints=(), streak=0):
     }
 
 
+def verdict(score):
+    return next((emojis, text) for low, emojis, text in VERDICTS if score >= low)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     y, _ = load_data()
@@ -171,6 +184,11 @@ if __name__ == "__main__":
     assert score_round(np.full(STEPS, 0.25), actual, models, streak=1)["total"] == 350
     s = score_round(np.full(STEPS, 0.25), actual, models, streak=2)
     assert (s["multiplier"], s["total"], s["streak"]) == (1.5, 525, 3)
+
+    # Each message starts exactly at its minimum; hints can push a score below zero.
+    texts = [(e, t) for _, e, t in VERDICTS]
+    assert [verdict(s) for s in (1500, 1000, 600, 300, 299)] == texts
+    assert [verdict(s) for s in (1499, 999, 599, 299, -200)] == [*texts[1:], texts[-1]]
 
     paths = precompute(y)
     assert len(paths) >= len(pool) - 5 and HORSE_POINTS["Naive"] == 100
