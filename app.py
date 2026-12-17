@@ -777,7 +777,7 @@ def result_summary(board, vol_board, h, n_eval):
                                         f"{mean_pct:.1f}% {'lower' if mean_win else 'higher'} RMSE",
                                         className=f"result-number {'win' if mean_win else 'lose'}",
                                     ),
-                                    html.Span(" vs naïve random walk", className="result-vs"),
+                                    html.Span(" vs naive random walk", className="result-vs"),
                                 ],
                                 className="result-stat",
                             ),
@@ -1214,7 +1214,7 @@ play_tab = dcc.Tab(
                                 html.Span("INTERACTIVE CHALLENGE", className="eyebrow"),
                                 html.H3("Beat the Model"),
                                 html.P(
-                                    f"Play {game.ROUNDS} rounds against our fitted models. Each round shows the yield up to a hidden date — drag across the shaded zone to forecast the next 12 months (release early to stay flat).",
+                                    f"Play {game.ROUNDS} rounds against our fitted models. Each round shows the yield up to a hidden date. Drag across the shaded zone to forecast the next 12 months (release early to stay flat).",
                                     className="hint play-lead",
                                 ),
                                 html.Div(
@@ -1613,7 +1613,7 @@ tabs = dcc.Tabs(
             children=[
                 section_intro(
                     "LEVEL FORECASTS",
-                    "Mean forecast race against the naïve random walk",
+                    "Mean forecast race against the naive random walk",
                     "Expanding-window forecasts re-estimated at every monthly origin over the held-out evaluation period.",
                 ),
                 html.Div(
@@ -1692,6 +1692,7 @@ tabs = dcc.Tabs(
                         ),
                     ],
                     className="method-note",
+                    open=True,  # the specs and Clark-West note must be seen
                 ),
             ],
         ),
@@ -1888,8 +1889,6 @@ def update(n_eval, h, events):
             f"{delta:+.2f} pp vs {Y.index[-2]:%b}, {Y.index[-1]:%b %Y}",
             sparkline(Y.iloc[-36:]),
             accent="#004377",
-            badge=f"{delta:+.2f} pp",
-            badge_cls="neutral",
         ),
         kpi(
             "Sample",
