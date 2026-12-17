@@ -71,6 +71,7 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 | `app.py` | Dash dashboard. Controls: evaluation window length, horizon (h = 1 or 3). |
 | `reproduce.py` | Standalone script that prints the descriptive statistics, the diagnostics, and the scoreboards and tests for the default settings, then the OLS diagnostics and OLS-GARCH results on their own window (Feb 2015 to Nov 2025, `src/ols/models_tests_garch.py`). |
 | `garch_identify.py` | GARCH identification on the estimation window, in steps: stylised facts, ARCH-LM, ARCH/GARCH/t/GJR/EGARCH on AIC, diagnostics. Picks GARCH(1,1)-t. Figures in `docs/garch/`. |
+| `data_figure.py` | Plots the yield and the regressors of the final OLS model (Figure 1 of the report). Figure in `docs/data/`. |
 | `game.py` | Beat the Model engine: model paths at every playable cutoff, points, scoring. `python game.py` self-checks it. |
 | `src/ols/` | OLS model selection, diagnostics and OLS-GARCH. `horserace.py` uses its selected model, M3. |
 | `fetch_data.py` | Downloads the series from FRED (no API key) into `data/`. |
