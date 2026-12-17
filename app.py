@@ -94,28 +94,35 @@ COLORS = {
 
 # Chart colours; the matching page colours are in assets/style.css.
 T = dict(
-    ink="#1f2328",
-    muted="#636c76",
-    grid="#e3e6ea",
-    axis="#9aa1a9",
+    ink="#0f172a",
+    muted="#526071",
+    grid="#e6ebf2",
+    axis="#cbd5e1",
     hover="#ffffff",
-    win="#00703c",
-    lose="#a3361a",
+    win="#047857",
+    lose="#b91c1c",
+    navy="#004377",
 )
-FONT = '"Segoe UI", system-ui, -apple-system, sans-serif'
+FONT = '"Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif'
 
 
 def color(name):
     return T["ink"] if name in ("Actual", "Proxy") else COLORS.get(name, T["muted"])
 
 
+def rgba(hex_color, alpha):
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i : i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
 def make_template(t):
-    # Editorial chart style: horizontal grid only, muted ticks, transparent so the card shows through.
+    # Editorial chart style: subtle horizontal grid, crisp typography, transparent card backdrop.
     return go.layout.Template(
         layout=dict(
             font=dict(family=FONT, size=13, color=t["ink"]),
             title=dict(
-                font=dict(size=15, color=t["ink"]),
+                font=dict(size=15.5, color=t["ink"]),
                 x=0,
                 xanchor="left",
                 xref="paper",
@@ -123,14 +130,16 @@ def make_template(t):
                 subtitle=dict(font=dict(size=12, color=t["muted"])),
             ),
             colorway=[COLORS[m] for m in ("OLS", "ARIMA", "GARCH")],
+            barmode="overlay",
+            bargap=0.68,
             paper_bgcolor="rgba(0,0,0,0)",
             plot_bgcolor="rgba(0,0,0,0)",
             margin=dict(l=56, r=16, t=64, b=40),
             hovermode="x unified",
             hoverlabel=dict(
                 bgcolor=t["hover"],
-                bordercolor=t["grid"],
-                font=dict(size=12, color=t["ink"]),
+                bordercolor=t["axis"],
+                font=dict(size=12.5, color=t["ink"]),
                 namelength=-1,
             ),
             legend=dict(
@@ -156,12 +165,13 @@ def make_template(t):
                 spikemode="across",
                 spikesnap="cursor",
                 spikethickness=1,
-                spikedash="solid",
-                spikecolor=t["axis"],
+                spikedash="dot",
+                spikecolor=t["navy"],
                 unifiedhovertitle_text="<b>%{x|%b %Y}</b>",
             ),
             yaxis=dict(
                 gridcolor=t["grid"],
+                griddash="dot",
                 zeroline=False,
                 tickfont_color=t["muted"],
                 title=dict(font=dict(color=t["muted"], size=12), standoff=8),
@@ -185,27 +195,52 @@ EVENTS = {
 }
 
 
-def kpi(label, value, note="", extra=None):
+def kpi(label, value, note="", extra=None, accent=None, badge=None, badge_cls="", best=False):
+    head = [html.Span(label, className="kpi-label")]
+    if badge:
+        head.append(html.Span(badge, className=f"kpi-badge {badge_cls}".strip()))
+    cls = "kpi kpi-best" if best else "kpi"
+    style = {"--kpi-accent": accent} if accent else None
+    # Note: children[1] must stay the .kpi-value Div for draw.js's number-counting animation.
     return html.Div(
         [
-            html.Div(label, className="kpi-label"),
+            html.Div(head, className="kpi-head"),
             html.Div(value, className="kpi-value"),
             html.Div(note, className="kpi-note"),
             extra,
         ],
-        className="kpi",
+        className=cls,
+        style=style,
     )
 
 
 def sparkline(s):
     fig = go.Figure(
-        go.Scatter(x=s.index, y=s, mode="lines", line=dict(width=1.5, color=T["ink"]))
+        [
+            go.Scatter(
+                x=s.index,
+                y=s,
+                mode="lines",
+                line=dict(width=1.8, color=T["navy"]),
+                fill="tozeroy",
+                fillcolor="rgba(0, 67, 119, 0.10)",
+            ),
+            go.Scatter(
+                x=[s.index[-1]],
+                y=[s.iloc[-1]],
+                mode="markers",
+                marker=dict(size=5.5, color=T["navy"], line=dict(width=1.5, color="#ffffff")),
+            ),
+        ]
     )
+    lo, hi = float(s.min()), float(s.max())
+    pad = (hi - lo) * 0.18 or 0.5
     fig.update_layout(
         template="none",
-        margin=dict(l=0, r=0, t=0, b=0),
+        showlegend=False,
+        margin=dict(l=2, r=4, t=2, b=2),
         xaxis_visible=False,
-        yaxis_visible=False,
+        yaxis=dict(visible=False, range=[lo - pad * 0.5, hi + pad]),
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
     )
@@ -237,7 +272,9 @@ def end_labels(fig, ends, span, row=None, gap=0.06):
             text=f"<b>{name}</b>",
             xanchor="left",
             xshift=6,
-            font=dict(size=12, color=color(name)),
+            font=dict(size=11.5, color=color(name)),
+            bgcolor="rgba(255,255,255,0.88)",
+            borderpad=2,
             showarrow=False,
             **({"row": row, "col": 1} if row else {}),
         )
@@ -246,29 +283,103 @@ def end_labels(fig, ends, span, row=None, gap=0.06):
 
 
 def data_figure(split, show_events):
+    y_est = Y[Y.index <= split]
+    y_eval = Y[Y.index > split]
     fig = go.Figure(
-        go.Scatter(
-            x=Y.index,
-            y=Y,
-            name="Greek 10Y yield",
-            line=dict(color=T["ink"], width=2),
-            hovertemplate="%{y:.2f}%",
-        )
+        [
+            go.Bar(
+                x=y_est.index,
+                y=y_est,
+                marker=dict(color="rgba(56, 152, 236, 0.16)", line_width=0),
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            go.Bar(
+                x=y_eval.index,
+                y=y_eval,
+                marker=dict(color="rgba(0, 114, 178, 0.22)", line_width=0),
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            go.Scatter(
+                x=Y.index,
+                y=Y,
+                name="Greek 10Y yield",
+                line=dict(color="#002542", width=2.4),
+                fill="tozeroy",
+                fillgradient=dict(
+                    type="vertical",
+                    colorscale=[
+                        [0, "rgba(56, 152, 236, 0.06)"],
+                        [0.5, "rgba(56, 152, 236, 0.22)"],
+                        [1, "rgba(56, 152, 236, 0.38)"],
+                    ],
+                ),
+                hovertemplate="%{y:.2f}%",
+            ),
+            go.Scatter(
+                x=[Y.index[-1]],
+                y=[Y.iloc[-1]],
+                mode="markers",
+                marker=dict(size=8, color=COLORS["OLS"], line=dict(width=2, color="#ffffff")),
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+        ]
     )
-    # Shade what is scored (the evaluation window), not what is fitted.
+    # Shade what is scored (the evaluation window), plus a sleek bottom range-bar indicator.
     fig.add_vrect(
-        x0=split, x1=Y.index[-1], fillcolor=COLORS["OLS"], opacity=0.06, line_width=0
+        x0=split, x1=Y.index[-1], fillcolor=COLORS["OLS"], opacity=0.075, line_width=0
     )
-    fig.add_vline(x=split, line_color=T["axis"], line_width=1)
+    fig.add_vline(x=split, line_color=COLORS["OLS"], line_dash="dash", line_width=1.2)
+    fig.add_shape(
+        type="line",
+        x0=Y.index[0],
+        x1=Y.index[-1],
+        y0=0,
+        y1=0,
+        xref="x",
+        yref="paper",
+        line=dict(color="rgba(203, 213, 225, 0.85)", width=5),
+    )
+    fig.add_shape(
+        type="line",
+        x0=split,
+        x1=Y.index[-1],
+        y0=0,
+        y1=0,
+        xref="x",
+        yref="paper",
+        line=dict(color=COLORS["OLS"], width=5),
+    )
     fig.add_annotation(
         x=split,
-        y=0.97,
+        y=0.96,
         yref="paper",
-        text="Evaluation window",
+        text="<b>Evaluation window</b>",
         xanchor="left",
-        xshift=6,
+        xshift=8,
         yanchor="top",
-        font=dict(size=11, color=T["muted"]),
+        font=dict(size=11, color=COLORS["OLS"]),
+        bgcolor="rgba(239, 246, 255, 0.94)",
+        bordercolor="rgba(0, 114, 178, 0.28)",
+        borderwidth=1,
+        borderpad=5,
+    )
+    fig.add_annotation(
+        x=Y.index[-1],
+        y=0.80,
+        yref="paper",
+        text=f"<b>{Y.iloc[-1]:.2f}%</b><br><span style='font-size:10px;color:#526071'>Latest ({Y.index[-1]:%b %Y})</span>",
+        xanchor="right",
+        xshift=-6,
+        yanchor="top",
+        align="center",
+        font=dict(size=14, color="#002542"),
+        bgcolor="rgba(239, 246, 255, 0.94)",
+        bordercolor="rgba(0, 114, 178, 0.28)",
+        borderwidth=1,
+        borderpad=7,
     )
     if len(FILLED):
         fig.add_trace(
@@ -278,22 +389,24 @@ def data_figure(split, show_events):
                 mode="markers",
                 name="Interpolated (missing in source)",
                 marker=dict(
-                    symbol="circle-open", size=10, color="#D55E00", line_width=2
+                    symbol="circle-open", size=10, color="#D55E00", line_width=2.2
                 ),
             )
         )
     if show_events:
         for i, (d, label) in enumerate(EVENTS.items()):
             # add_vline(annotation_text=...) breaks on date axes, so line and label are separate calls
-            fig.add_vline(x=d, line_dash="dot", line_color=T["grid"], line_width=1)
+            fig.add_vline(x=d, line_dash="dot", line_color="rgba(100,116,139,0.42)", line_width=1)
             # above the plot, alternating two heights so neighbours never collide
             fig.add_annotation(
                 x=d,
-                y=1.01 + 0.06 * (i % 2),
+                y=1.02 + 0.065 * (i % 2),
                 yref="paper",
                 text=label,
                 yanchor="bottom",
-                font=dict(size=11, color=T["muted"]),
+                font=dict(size=10.5, color=T["muted"]),
+                bgcolor="rgba(248,250,252,0.92)",
+                borderpad=2,
             )
     # page header already names the series; the hint under the chart explains the marker
     return base_layout(fig, None).update_layout(
@@ -304,7 +417,7 @@ def data_figure(split, show_events):
     )
 
 
-def panels(series, height_gap=0.07):
+def panels(series, height_gap=0.085):
     """One small chart per series, stacked on a shared time axis. `series` maps a panel
     title -> (data, colour, number format)."""
     fig = make_subplots(
@@ -316,11 +429,22 @@ def panels(series, height_gap=0.07):
     )
     for i, (data, colour, fmt) in enumerate(series.values(), 1):
         fig.add_trace(
+            go.Bar(
+                x=data.index,
+                y=data,
+                marker=dict(color=rgba(colour, 0.20), line_width=0),
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            row=i,
+            col=1,
+        )
+        fig.add_trace(
             go.Scatter(
                 x=data.index,
                 y=data,
                 name="",
-                line=dict(color=colour, width=1.4),
+                line=dict(color=colour, width=1.7),
                 hovertemplate=fmt,
             ),
             row=i,
@@ -344,13 +468,24 @@ def race_figure(fc, h):
         vertical_spacing=0.08,
     )
     models = [c for c in fc.columns if c != "Actual"]
+    fig.add_trace(
+        go.Bar(
+            x=fc.index,
+            y=fc["Actual"],
+            marker=dict(color="rgba(15, 23, 42, 0.07)", line_width=0),
+            hoverinfo="skip",
+            showlegend=False,
+        ),
+        row=1,
+        col=1,
+    )
     for col in ["Actual", *models]:
         fig.add_trace(
             go.Scatter(
                 x=fc.index,
                 y=fc[col],
                 name=col,
-                line=dict(color=color(col), width=2.6 if col == "Actual" else 1.4),
+                line=dict(color=color(col), width=2.8 if col == "Actual" else 1.7),
                 hovertemplate="%{y:.2f}%",
             ),
             row=1,
@@ -363,14 +498,14 @@ def race_figure(fc, h):
                 x=fc.index,
                 y=err,
                 name=f"{m} error",
-                line=dict(color=color(m), width=1.4),
+                line=dict(color=color(m), width=1.6),
                 hovertemplate="%{y:+.2f} pp",
                 showlegend=False,
             ),
             row=2,
             col=1,
         )
-    fig.add_hline(y=0, line_color=T["axis"], line_width=1, row=2, col=1)
+    fig.add_hline(y=0, line_color=T["axis"], line_dash="dash", line_width=1.2, row=2, col=1)
     end_labels(
         fig,
         {c: (fc.index[-1], fc[c].iloc[-1]) for c in fc.columns},
@@ -400,6 +535,8 @@ def ratio_figure(board):
     # Ascending order puts the best model at the top.
     b = board["RMSE ratio"].sort_values(ascending=False)
     fig = go.Figure()
+    pad = max(0.05, (b - 1).abs().max() * 1.6)
+    fig.add_vrect(x0=1 - pad, x1=1, fillcolor=T["win"], opacity=0.045, line_width=0)
     for m, v in b.items():
         # lollipop: stick from the reference line at 1 to the model's ratio
         fig.add_trace(
@@ -407,7 +544,7 @@ def ratio_figure(board):
                 x=[1, v],
                 y=[m, m],
                 mode="lines",
-                line=dict(color=color(m), width=2),
+                line=dict(color=color(m), width=3),
                 hoverinfo="skip",
             )
         )
@@ -416,16 +553,19 @@ def ratio_figure(board):
             x=b,
             y=b.index,
             mode="markers+text",
-            marker=dict(size=13, color=[color(m) for m in b.index]),
-            text=[f"{v:.3f}" for v in b],
+            marker=dict(
+                size=14,
+                color=[color(m) for m in b.index],
+                line=dict(width=2, color="#ffffff"),
+            ),
+            text=[f"<b>{v:.3f}</b>" for v in b],
             textposition=["middle right" if v >= 1 else "middle left" for v in b],
             textfont=dict(size=12, color=T["ink"]),
             cliponaxis=False,
             hovertemplate="%{y}: %{x:.3f}<extra></extra>",
         )
     )
-    fig.add_vline(x=1, line_color=T["axis"], line_width=1)
-    pad = max(0.05, (b - 1).abs().max() * 1.6)
+    fig.add_vline(x=1, line_color=T["axis"], line_dash="dash", line_width=1.3)
     return base_layout(
         fig, title, "Left of 1 beats the naive random walk"
     ).update_layout(
@@ -517,14 +657,27 @@ def vol_loss_figure(fc):
     lo, hi = min(0.0, d.min()), max(0.0, d.max())
     pad = (hi - lo or 1) * 0.15
     lo, hi = lo - pad, hi + pad
+    bar_colors = [
+        "rgba(0, 158, 115, 0.24)" if v >= 0 else "rgba(185, 28, 28, 0.18)"
+        for v in d
+    ]
     fig = go.Figure(
-        go.Scatter(
-            x=d.index,
-            y=d,
-            name="GARCH",
-            line=dict(color=color("GARCH"), width=2),
-            hovertemplate="%{y:+.2f}",
-        )
+        [
+            go.Bar(
+                x=d.index,
+                y=d,
+                marker=dict(color=bar_colors, line_width=0),
+                hoverinfo="skip",
+                showlegend=False,
+            ),
+            go.Scatter(
+                x=d.index,
+                y=d,
+                name="GARCH",
+                line=dict(color=color("GARCH"), width=2.3),
+                hovertemplate="%{y:+.2f}",
+            ),
+        ]
     )
     fig.add_hrect(y0=0, y1=hi, fillcolor=T["win"], opacity=0.05, line_width=0)
     fig.add_hrect(y0=lo, y1=0, fillcolor=T["lose"], opacity=0.05, line_width=0)
@@ -544,27 +697,26 @@ def scoreboard(board, best_col="RMSE"):
     head = html.Tr(
         [html.Th(board.index.name or "Model")] + [html.Th(c) for c in board.columns]
     )
+
+    def cell(c, v):
+        if isinstance(v, str):
+            return html.Td(v)
+        if pd.isna(v):
+            return html.Td("")
+        text = "<0.001" if "p" in c.split() and v < 0.001 else f"{v:.3f}"
+        if "ratio" in c:
+            tone = "win" if v < 1 else "lose" if v > 1 else "neutral"
+            return html.Td(html.Span(text, className=f"ratio-pill {tone}"), className=tone)
+        if "R²" in c:
+            tone = "win" if v > 0 else "lose" if v < 0 else "neutral"
+            return html.Td(html.Span(text, className=f"ratio-pill {tone}"), className=tone)
+        if "p" in c.split() and v < 0.05:
+            return html.Td(text, className="sig")
+        return html.Td(text)
+
     rows = [
         html.Tr(
-            [html.Td(m)]
-            + [
-                # coloured next to the number: a ratio below 1 or an R² above 0 beats naive
-                html.Td(
-                    v
-                    if isinstance(v, str)
-                    else ""
-                    if pd.isna(v)
-                    else "<0.001"
-                    if "p" in c.split() and v < 0.001
-                    else f"{v:.3f}",
-                    className=("win" if v < 1 else "lose" if v > 1 else "")
-                    if "ratio" in c
-                    else ("win" if v > 0 else "lose" if v < 0 else "")
-                    if "R²" in c
-                    else "",
-                )
-                for c, v in r.items()
-            ],
+            [html.Td(m)] + [cell(c, v) for c, v in r.items()],
             className="best" if m == best else "",
         )
         for m, r in board.iterrows()
@@ -572,47 +724,199 @@ def scoreboard(board, best_col="RMSE"):
     return html.Table([html.Thead(head), html.Tbody(rows)], className="board")
 
 
+def result_summary(board, vol_board, h, n_eval):
+    def dm_badge(p):
+        value = "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
+        sig = p < 0.05
+        label = f"DM {value} · {'Significant' if sig else 'Not significant'}"
+        return html.Span(label, className=f"dm-pill {'sig' if sig else 'muted'}")
+
+    mean_ratio = board.loc["ARIMA", "RMSE ratio"]
+    vol_ratio = vol_board.loc["GARCH", "QLIKE ratio"]
+    mean_pct = abs((1 - mean_ratio) * 100)
+    vol_pct = abs((1 - vol_ratio) * 100)
+    mean_win = mean_ratio <= 1
+    vol_win = vol_ratio <= 1
+
+    return html.Section(
+        [
+            html.Div(
+                [
+                    html.Span("THE FORECASTING HORSE RACE", className="eyebrow"),
+                    html.H2("Which model earns its place?"),
+                    html.P(
+                        "Out-of-sample forecast accuracy scored against the random walk and rolling variance benchmarks.",
+                        className="summary-deck",
+                    ),
+                    html.Div(
+                        [
+                            html.Span(f"{n_eval} monthly forecasts", className="meta-pill"),
+                            html.Span(f"{h}-month horizon", className="meta-pill"),
+                            html.Span("Greek 10Y yield", className="meta-pill"),
+                        ],
+                        className="summary-pills",
+                    ),
+                ],
+                className="summary-lead",
+            ),
+            html.Div(
+                [
+                    html.Div(
+                        [
+                            html.Div(
+                                [
+                                    html.Span("01 / YIELD FORECAST", className="result-kicker"),
+                                    dm_badge(board.attrs["tests"].loc["ARIMA vs Naive", "p (squared)"]),
+                                ],
+                                className="result-top",
+                            ),
+                            html.Strong("ARIMA"),
+                            html.Div(
+                                [
+                                    html.Span(
+                                        f"{mean_pct:.1f}% {'lower' if mean_win else 'higher'} RMSE",
+                                        className=f"result-number {'win' if mean_win else 'lose'}",
+                                    ),
+                                    html.Span(" vs naive random walk", className="result-vs"),
+                                ],
+                                className="result-stat",
+                            ),
+                            html.Span(
+                                f"RMSE ratio {mean_ratio:.3f}× · Expanding window",
+                                className="result-detail",
+                            ),
+                        ],
+                        className="result-card arima-result",
+                        key=f"arima-{n_eval}-{h}",  # a new key replays the card flip
+                    ),
+                    html.Div(
+                        [
+                            html.Div(
+                                [
+                                    html.Span("02 / VOLATILITY FORECAST", className="result-kicker"),
+                                    dm_badge(vol_board.loc["GARCH", "DM p QLIKE"]),
+                                ],
+                                className="result-top",
+                            ),
+                            html.Strong("GARCH"),
+                            html.Div(
+                                [
+                                    html.Span(
+                                        f"{vol_pct:.1f}% {'lower' if vol_win else 'higher'} QLIKE",
+                                        className=f"result-number {'win' if vol_win else 'lose'}",
+                                    ),
+                                    html.Span(" vs rolling variance", className="result-vs"),
+                                ],
+                                className="result-stat",
+                            ),
+                            html.Span(
+                                f"QLIKE ratio {vol_ratio:.3f}× · Student-t errors",
+                                className="result-detail",
+                            ),
+                        ],
+                        className="result-card garch-result",
+                        key=f"garch-{n_eval}-{h}",
+                    ),
+                ],
+                className="result-grid",
+            ),
+        ],
+        className="result-summary",
+        **{"aria-label": "Forecast results summary"},
+    )
+
+
+def model_key_card():
+    items = [
+        ("Naive", "Random walk"),
+        ("OLS", "Macro regression"),
+        ("ARIMA", "Box-Jenkins log"),
+        ("OLS-GARCH", "Regression + GARCH"),
+        ("GARCH", "Conditional variance"),
+    ]
+    return html.Div(
+        [
+            html.Div("Model Palette", className="key-title"),
+            html.Ul(
+                [
+                    html.Li(
+                        [
+                            html.Span(className="swatch", style={"backgroundColor": COLORS[m]}),
+                            html.Span(m, className="key-name"),
+                            html.Span(desc, className="key-desc"),
+                        ]
+                    )
+                    for m, desc in items
+                ],
+                className="model-key-list",
+            ),
+        ],
+        className="model-key",
+    )
+
+
 # A <details> so phones can fold the controls away; style.css keeps it open on wide screens.
 controls = html.Details(
     [
-        html.Summary(html.H3("Controls")),
-        html.Label("Evaluation window (months)", htmlFor="n-eval"),
-        dcc.Slider(
-            id="n-eval",
-            min=MIN_EVAL,
-            max=MAX_EVAL,
-            step=6,
-            value=DEFAULT_EVAL,
-            marks={v: str(v) for v in range(MIN_EVAL, MAX_EVAL + 1, 6)},
-            tooltip={"placement": "bottom", "always_visible": False},
-            allow_direct_input=False,
-            persistence=True,
-            persistence_type="session",
+        html.Summary(
+            [
+                html.H3("Controls"),
+                html.Span("Parameters", className="sidebar-badge"),
+            ]
         ),
-        html.P(
-            "The most recent months, kept aside to score the forecasts. The models were chosen "
-            "on earlier data only.",
-            className="hint",
+        html.Div(
+            [
+                html.Label("Evaluation window (months)", htmlFor="n-eval"),
+                dcc.Slider(
+                    id="n-eval",
+                    min=MIN_EVAL,
+                    max=MAX_EVAL,
+                    step=6,
+                    value=DEFAULT_EVAL,
+                    marks={v: str(v) for v in range(MIN_EVAL, MAX_EVAL + 1, 6)},
+                    tooltip={"placement": "bottom", "always_visible": False},
+                    allow_direct_input=False,
+                    persistence=True,
+                    persistence_type="session",
+                ),
+                html.P(
+                    "Held-out months scored out-of-sample. Specifications were chosen on earlier data only.",
+                    className="hint",
+                ),
+            ],
+            className="control-group",
         ),
-        html.Label("Forecast horizon h (months)", htmlFor="h"),
-        dcc.RadioItems(
-            id="h",
-            options=[{"label": f"h = {h}", "value": h} for h in HORIZONS],
-            value=1,
-            inline=True,
-            className="radio",
-            persistence=True,
-            persistence_type="session",
+        html.Div(
+            [
+                html.Label("Forecast horizon h (months)", htmlFor="h"),
+                dcc.RadioItems(
+                    id="h",
+                    options=[{"label": f"h = {h}", "value": h} for h in HORIZONS],
+                    value=1,
+                    inline=True,
+                    className="radio",
+                    persistence=True,
+                    persistence_type="session",
+                ),
+            ],
+            className="control-group",
         ),
-        html.Label("Chart options"),
-        dcc.Checklist(
-            id="events",
-            options=[{"label": "Show crisis events", "value": "on"}],
-            value=["on"],
-            persistence=True,
-            persistence_type="session",
+        html.Div(
+            [
+                html.Label("Chart options"),
+                dcc.Checklist(
+                    id="events",
+                    options=[{"label": "Show crisis events", "value": "on"}],
+                    value=["on"],
+                    className="checklist",
+                    persistence=True,
+                    persistence_type="session",
+                ),
+            ],
+            className="control-group",
         ),
-        html.Div(id="split-text", className="hint"),
+        html.Div(id="split-text", className="split-card"),
+        model_key_card(),
     ],
     className="sidebar",
 )
@@ -872,7 +1176,7 @@ def add_score(name, score):
 
 def leaderboard_table(board):
     if not board:
-        return html.P("No scores yet. Be the first.", className="hint")
+        return html.P("No scores yet. Be the first on the board.", className="hint")
     return html.Table(
         [
             html.Thead(
@@ -881,7 +1185,14 @@ def leaderboard_table(board):
             html.Tbody(
                 [
                     html.Tr(
-                        [html.Td(v) for v in (i, e["name"], e["score"], e["games"])]
+                        [
+                            html.Td(
+                                html.Span(str(i), className=f"rank-badge rank-{i}" if i <= 3 else "rank-badge")
+                            ),
+                            html.Td(e["name"]),
+                            html.Td(f"{e['score']:,}"),
+                            html.Td(e["games"]),
+                        ]
                     )
                     for i, e in enumerate(board, 1)
                 ]
@@ -898,31 +1209,63 @@ play_tab = dcc.Tab(
             id="start-view",
             className="play",
             children=[
-                html.H4("Beat the Model"),
-                html.P(
-                    f"{game.ROUNDS} rounds. Each round shows the yield up to a hidden date. "
-                    "Drag across the shaded area to draw the next 12 months; let go early "
-                    "and the line stays flat to the end. Beat "
-                    + ", ".join(f"{m} for +{p}" for m, p in game.HORSE_POINTS.items())
-                    + " (harder models pay more), plus up to +200 for accuracy. "
-                    "Beat every model 3 rounds in a row for x1.5.",
-                    className="hint",
-                ),
                 html.Div(
                     [
-                        dcc.Input(
-                            id="player",
-                            placeholder="Your name",
-                            maxLength=20,
-                            debounce=True,
-                            persistence=True,  # the browser remembers the name
+                        html.Div(
+                            [
+                                html.Span("INTERACTIVE CHALLENGE", className="eyebrow"),
+                                html.H3("Beat the Model"),
+                                html.P(
+                                    f"Play {game.ROUNDS} rounds against our fitted models. Each round shows the yield up to a hidden date. Drag across the shaded zone to forecast the next 12 months (release early to stay flat).",
+                                    className="hint play-lead",
+                                ),
+                                html.Div(
+                                    [
+                                        html.Span(
+                                            f"Beat {m} +{p}",
+                                            className="score-pill",
+                                            style={"--pill-color": COLORS.get(m, T["navy"])},
+                                        )
+                                        for m, p in game.HORSE_POINTS.items()
+                                    ]
+                                    + [
+                                        html.Span(f"Accuracy up to +{game.SKILL_MAX}", className="score-pill accent"),
+                                        html.Span(f"3-round sweep ×{game.STREAK_MULT}", className="score-pill gold"),
+                                    ],
+                                    className="score-pills",
+                                ),
+                                html.Div(
+                                    [
+                                        dcc.Input(
+                                            id="player",
+                                            placeholder="Enter your name",
+                                            maxLength=20,
+                                            debounce=True,
+                                            persistence=True,  # the browser remembers the name
+                                        ),
+                                        html.Button("Start game", id="start-btn", className="btn"),
+                                    ],
+                                    className="controls-row start-form",
+                                ),
+                            ],
+                            className="panel play-brief",
                         ),
-                        html.Button("Start", id="start-btn", className="btn"),
+                        html.Div(
+                            [
+                                html.Div(
+                                    [
+                                        html.Span("HALL OF FAME", className="eyebrow"),
+                                        html.H4("High scores"),
+                                    ],
+                                    className="panel-head",
+                                ),
+                                html.Div(id="board-start", className="scroll"),
+                            ],
+                            className="panel play-board-card",
+                        ),
                     ],
-                    className="controls-row",
+                    className="play-grid",
                 ),
-                html.H4("High scores"),
-                html.Div(id="board-start"),
             ],
         ),
         html.Div(
@@ -1076,65 +1419,119 @@ DIAG_TEXT = {
 }
 
 
+def section_intro(eyebrow, title, subtitle=None):
+    children = [html.Span(eyebrow, className="eyebrow"), html.H3(title)]
+    if subtitle:
+        children.append(html.P(subtitle))
+    return html.Div(children, className="section-intro")
+
+
 def diagnostics_block(name):
     d, (title, _, text) = DIAG[name], DIAG_TEXT[name]
     first, last = d["resid"].index[[0, -1]]
     return [
-        html.H4(title),
-        html.P(
-            f"Sample: {first:%b %Y} to {last:%b %Y}, {len(d['resid'])} monthly changes. {text}",
-            className="hint",
-        ),
         html.Div(
             [
-                html.Div(scoreboard(d["coefs"], None), className="scroll"),
-                html.Div(scoreboard(d["tests"], None), className="scroll"),
+                html.Div(
+                    [
+                        html.Span(name, className="model-tag", style={"--tag-color": color(name)}),
+                        html.H4(title),
+                        html.Span(
+                            f"{first:%b %Y} – {last:%b %Y} · {len(d['resid'])} months",
+                            className="sample-pill",
+                        ),
+                    ],
+                    className="diag-head",
+                ),
+                html.P(text, className="hint"),
+                html.Div(
+                    [
+                        html.Div(scoreboard(d["coefs"], None), className="scroll"),
+                        html.Div(scoreboard(d["tests"], None), className="scroll"),
+                    ],
+                    className="duo",
+                ),
             ],
-            className="duo",
-        ),
+            className="panel diag-card",
+            style={"--card-accent": color(name)},
+        )
     ]
 
 
 diagnostics_tab = dcc.Tab(
     label="Diagnostics",
     children=[
-        html.P(
-            "Each model is checked on the data it was chosen on, before any forecast is "
-            "scored, so this tab does not change with the controls. The specifications then "
-            "stay fixed in the race: the ARIMA order from the Box-Jenkins procedure, the OLS "
-            "lags from BIC. Only the coefficients are re-estimated, on an expanding window at "
-            "every forecast origin.",
-            className="hint",
+        section_intro(
+            "MODEL SPECIFICATION & CHECKS",
+            "Pre-race diagnostics on the estimation sample",
+            "Specifications stay fixed in the race (ARIMA order from Box-Jenkins, OLS lags from BIC). Only parameters are re-estimated on an expanding window at every origin.",
         ),
-        html.H4("Unit root tests"),
-        html.Div(scoreboard(unit_root_tests(Y), None), className="scroll"),
-        html.P(
-            "p-values. I(1) means one unit root. ADF: the null is a unit root. KPSS: the null is stationarity, and its "
-            "p-values are only tabulated between 0.01 and 0.10. The series have a unit root in "
-            "levels and are stationary in changes, so every model works with changes. KPSS is "
-            "borderline for the level of the log yield, so there the ADF test decides. Log "
-            "yield: to April 2020. Other series: to January 2015.",
-            className="hint",
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Span("STATIONARITY", className="eyebrow"),
+                        html.H4("Unit root tests"),
+                    ],
+                    className="panel-head",
+                ),
+                html.Div(scoreboard(unit_root_tests(Y), None), className="scroll"),
+                html.Details(
+                    [
+                        html.Summary("How to interpret ADF and KPSS p-values"),
+                        html.P(
+                            "p-values. I(1) means one unit root. ADF: the null is a unit root. KPSS: the null is stationarity, and its "
+                            "p-values are only tabulated between 0.01 and 0.10. The series have a unit root in "
+                            "levels and are stationary in changes, so every model works with changes. KPSS is "
+                            "borderline for the level of the log yield, so there the ADF test decides. Log "
+                            "yield: to April 2020. Other series: to January 2015.",
+                            className="hint",
+                        ),
+                    ],
+                    className="method-note",
+                ),
+            ],
+            className="panel",
         ),
-        html.H4("Residuals"),
-        dcc.Graph(
-            id="resid-fig",
-            figure=panels(
-                {
-                    DIAG_TEXT[m][1]: (d["resid"], color(m), "%{y:.2f}")
-                    for m, d in DIAG.items()
-                }
-            ),
-            config={"displaylogo": False},
-            responsive=True,
+        html.Div(
+            [
+                html.Div(
+                    [
+                        html.Span("RESIDUAL SERIES", className="eyebrow"),
+                        html.H4("Model residuals across the estimation window"),
+                    ],
+                    className="panel-head",
+                ),
+                dcc.Graph(
+                    id="resid-fig",
+                    figure=panels(
+                        {
+                            DIAG_TEXT[m][1]: (d["resid"], color(m), "%{y:.2f}")
+                            for m, d in DIAG.items()
+                        }
+                    ),
+                    config={"displaylogo": False},
+                    responsive=True,
+                ),
+            ],
+            className="panel chart-panel",
         ),
-        *[block for m in DIAG for block in diagnostics_block(m)],
-        html.P(
-            "Ljung-Box and Breusch-Godfrey: the null is no autocorrelation. Ljung-Box on the "
-            "squared residuals and ARCH-LM: the null is constant variance. Jarque-Bera: the "
-            "null is normality. The result is at the 5% level. GARCH models are tested on "
-            "standardised residuals.",
-            className="hint",
+        html.Div(
+            [block for m in DIAG for block in diagnostics_block(m)],
+            className="diag-stack",
+        ),
+        html.Details(
+            [
+                html.Summary("Diagnostic test definitions"),
+                html.P(
+                    "Ljung-Box and Breusch-Godfrey: the null is no autocorrelation. Ljung-Box on the "
+                    "squared residuals and ARCH-LM: the null is constant variance. Jarque-Bera: the "
+                    "null is normality. The result is at the 5% level. GARCH models are tested on "
+                    "standardised residuals.",
+                    className="hint",
+                ),
+            ],
+            className="method-note",
         ),
     ],
 )
@@ -1148,127 +1545,223 @@ tabs = dcc.Tabs(
         dcc.Tab(
             label="Data",
             children=[
-                dcc.Graph(
-                    id="data-fig", config={"displaylogo": False}, responsive=True
+                section_intro(
+                    "HISTORICAL SERIES",
+                    "Greek 10-year government bond yield",
+                    "Monthly benchmark yield (% p.a.) from euro entry in Jan 2001 through Oct 2026, showing the out-of-sample evaluation window.",
                 ),
-                html.P(
-                    "July 2015 is missing in the source (Greek bank holiday and capital controls); "
-                    "filled by linear interpolation and marked on the chart.",
-                    className="hint",
+                html.Div(
+                    [
+                        dcc.Graph(
+                            id="data-fig", config={"displaylogo": False}, responsive=True
+                        ),
+                        html.P(
+                            "July 2015 is missing in the source (Greek bank holiday and capital controls); "
+                            "filled by linear interpolation and marked on the chart.",
+                            className="hint chart-footnote",
+                        ),
+                    ],
+                    className="panel chart-panel",
                 ),
-                html.H4("OLS inputs"),
-                dcc.Graph(
-                    id="inputs-fig",
-                    figure=panels(
-                        {
-                            f"{c} (%)": (INPUTS[c], T["ink"], "%{y:.2f}%")
-                            for c in INPUTS.columns[1:]
-                        }
-                    ),
-                    config={"displaylogo": False},
-                    responsive=True,
+                html.Div(
+                    [
+                        html.Div(
+                            [
+                                html.Span("MACRO REGRESSORS", className="eyebrow"),
+                                html.H4("OLS explanatory inputs"),
+                            ],
+                            className="panel-head",
+                        ),
+                        dcc.Graph(
+                            id="inputs-fig",
+                            figure=panels(
+                                {
+                                    f"{c} (%)": (
+                                        INPUTS[c],
+                                        ("#5b6ee1", "#009E73", "#d97706")[idx % 3],
+                                        "%{y:.2f}%",
+                                    )
+                                    for idx, c in enumerate(INPUTS.columns[1:])
+                                }
+                            ),
+                            config={"displaylogo": False},
+                            responsive=True,
+                        ),
+                    ],
+                    className="panel chart-panel",
                 ),
-                html.H4("Descriptive statistics"),
-                html.Div(scoreboard(STATS, None), className="scroll"),
-                html.P(
-                    f"Full sample, {N} months, in %. A normal distribution has skewness 0 and "
-                    "kurtosis 3.",
-                    className="hint",
+                html.Div(
+                    [
+                        html.Div(
+                            [
+                                html.Span("SUMMARY TABLE", className="eyebrow"),
+                                html.H4("Descriptive statistics"),
+                            ],
+                            className="panel-head",
+                        ),
+                        html.Div(scoreboard(STATS, None), className="scroll"),
+                        html.P(
+                            f"Full sample, {N} months, in %. A normal distribution has skewness 0 and "
+                            "kurtosis 3.",
+                            className="hint chart-footnote",
+                        ),
+                    ],
+                    className="panel",
                 ),
             ],
         ),
         dcc.Tab(
             label="Mean race",
             children=[
-                dcc.Graph(
-                    id="race-fig",
-                    className="race",
-                    config={"displaylogo": False},
-                    responsive=True,
+                section_intro(
+                    "LEVEL FORECASTS",
+                    "Mean forecast race against the naive random walk",
+                    "Expanding-window forecasts re-estimated at every monthly origin over the held-out evaluation period.",
+                ),
+                html.Div(
+                    dcc.Graph(
+                        id="race-fig",
+                        className="race",
+                        config={"displaylogo": False},
+                        responsive=True,
+                    ),
+                    className="panel chart-panel",
                 ),
                 html.Div(
                     [
-                        dcc.Graph(
-                            id="ratio-fig",
-                            className="race",
-                            config={"displaylogo": False},
-                            responsive=True,
+                        html.Div(
+                            dcc.Graph(
+                                id="ratio-fig",
+                                className="race",
+                                config={"displaylogo": False},
+                                responsive=True,
+                            ),
+                            className="panel chart-panel",
                         ),
-                        dcc.Graph(
-                            id="loss-fig",
-                            className="race",
-                            config={"displaylogo": False},
-                            responsive=True,
+                        html.Div(
+                            dcc.Graph(
+                                id="loss-fig",
+                                className="race",
+                                config={"displaylogo": False},
+                                responsive=True,
+                            ),
+                            className="panel chart-panel",
                         ),
                     ],
                     className="duo",
                 ),
-                html.H4("Scoreboard"),
-                html.P(id="verdict", className="verdict"),
-                html.Div(id="board"),
-                html.H4("Forecast tests"),
-                html.Div(id="tests-board"),
-                html.P(
-                    "Ratio: model loss / naive loss, below 1 beats the naive random walk. The "
-                    "best RMSE is marked. R² vs naive: 1 - MSE model / MSE naive, above 0 beats "
-                    "naive. It is measured against naive because the usual R² is high for any "
-                    "slow-moving series. All models are re-estimated on an expanding window at "
-                    "every forecast origin.",
-                    className="hint",
+                html.Div(
+                    [
+                        html.Div(
+                            [
+                                html.Span("OUT-OF-SAMPLE ACCURACY", className="eyebrow"),
+                                html.H4("Scoreboard"),
+                            ],
+                            className="panel-head",
+                        ),
+                        html.P(id="verdict", className="verdict"),
+                        html.Div(id="board"),
+                        html.H4("Forecast tests", className="sub-heading"),
+                        html.Div(id="tests-board"),
+                    ],
+                    className="panel",
                 ),
-                html.P(
-                    "ARIMA(0,1,1) on the log yield with a March 2020 dummy, identified by the "
-                    "Box-Jenkins procedure. OLS: the change in the yield on lagged changes in "
-                    "inflation, the German 10-year yield and the Greek interbank rate, lags "
-                    "chosen by BIC. OLS-GARCH: the same regression with GARCH(1,1) Student-t "
-                    "errors.",
-                    className="hint",
-                ),
-                html.P(
-                    "DM: Diebold-Mariano test of equal accuracy on squared and absolute errors "
-                    "(two-sided). A negative statistic favours the first model. Clark-West: "
-                    "one-sided test on squared errors for a benchmark nested in the model, as "
-                    "the random walk is here. A small p-value means the model beats naive.",
-                    className="hint",
+                html.Details(
+                    [
+                        html.Summary("Model specifications & statistical test notes"),
+                        html.P(
+                            "Ratio: model loss / naive loss, below 1 beats the naive random walk. The "
+                            "best RMSE is marked. R² vs naive: 1 - MSE model / MSE naive, above 0 beats "
+                            "naive. It is measured against naive because the usual R² is high for any "
+                            "slow-moving series. All models are re-estimated on an expanding window at "
+                            "every forecast origin.",
+                            className="hint",
+                        ),
+                        html.P(
+                            "ARIMA(0,1,1) on the log yield with a March 2020 dummy, identified by the "
+                            "Box-Jenkins procedure. OLS: the change in the yield on lagged changes in "
+                            "inflation, the German 10-year yield and the Greek interbank rate, lags "
+                            "chosen by BIC. OLS-GARCH: the same regression with GARCH(1,1) Student-t "
+                            "errors.",
+                            className="hint",
+                        ),
+                        html.P(
+                            "DM: Diebold-Mariano test of equal accuracy on squared and absolute errors "
+                            "(two-sided). A negative statistic favours the first model. Clark-West: "
+                            "one-sided test on squared errors for a benchmark nested in the model, as "
+                            "the random walk is here. A small p-value means the model beats naive.",
+                            className="hint",
+                        ),
+                    ],
+                    className="method-note",
+                    open=True,  # the specs and Clark-West note must be seen
                 ),
             ],
         ),
         dcc.Tab(
             label="Volatility race",
             children=[
-                dcc.Graph(
-                    id="vol-fig",
-                    className="race",
-                    config={"displaylogo": False},
-                    responsive=True,
+                section_intro(
+                    "CONDITIONAL VARIANCE",
+                    "Volatility race: ARIMA-GARCH(1,1)-t vs rolling variance",
+                    "Evaluated on QLIKE loss against squared one-step ARIMA forecast errors on a logarithmic variance scale.",
                 ),
-                dcc.Graph(
-                    id="vol-loss-fig",
-                    className="race",
-                    config={"displaylogo": False},
-                    responsive=True,
+                html.Div(
+                    dcc.Graph(
+                        id="vol-fig",
+                        className="race",
+                        config={"displaylogo": False},
+                        responsive=True,
+                    ),
+                    className="panel chart-panel",
                 ),
-                html.H4("Scoreboard"),
-                html.P(id="vol-verdict", className="verdict"),
-                html.Div(id="vol-board"),
-                html.P(
-                    "GARCH forecasts the conditional variance, so it races separately from the "
-                    "yield forecasts. Ratio: model loss / benchmark loss, below 1 beats the "
-                    "benchmark. The best QLIKE is marked.",
-                    className="hint",
+                html.Div(
+                    dcc.Graph(
+                        id="vol-loss-fig",
+                        className="race",
+                        config={"displaylogo": False},
+                        responsive=True,
+                    ),
+                    className="panel chart-panel",
                 ),
-                html.P(
-                    f"{GARCH_LABEL}: at every origin the ARIMA(0,1,1) on the log yield is "
-                    "re-estimated, then a GARCH(1,1) with Student-t errors is fitted to its "
-                    "residuals. Benchmark: the mean of the last 60 squared residuals. At h=3 "
-                    "both forecast the cumulative variance of the next three months.",
-                    className="hint",
+                html.Div(
+                    [
+                        html.Div(
+                            [
+                                html.Span("VOLATILITY ACCURACY", className="eyebrow"),
+                                html.H4("Scoreboard"),
+                            ],
+                            className="panel-head",
+                        ),
+                        html.P(id="vol-verdict", className="verdict"),
+                        html.Div(id="vol-board"),
+                    ],
+                    className="panel",
                 ),
-                html.P(
-                    "Proxy for the realised variance: the squared one-step ARIMA forecast "
-                    "errors, summed over the horizon. DM p: two-sided Diebold-Mariano test "
-                    "against the benchmark.",
-                    className="hint",
+                html.Details(
+                    [
+                        html.Summary("Volatility model & QLIKE benchmark notes"),
+                        html.P(
+                            "GARCH forecasts the conditional variance, so it races separately from the "
+                            "yield forecasts. Ratio: model loss / benchmark loss, below 1 beats the "
+                            "benchmark. The best QLIKE is marked.",
+                            className="hint",
+                        ),
+                        html.P(
+                            f"{GARCH_LABEL}: at every origin the ARIMA(0,1,1) on the log yield is "
+                            "re-estimated, then a GARCH(1,1) with Student-t errors is fitted to its "
+                            "residuals. Benchmark: the mean of the last 60 squared residuals. At h=3 "
+                            "both forecast the cumulative variance of the next three months.",
+                            className="hint",
+                        ),
+                        html.P(
+                            "Proxy for the realised variance: the squared one-step ARIMA forecast "
+                            "errors, summed over the horizon. DM p: two-sided Diebold-Mariano test "
+                            "against the benchmark.",
+                            className="hint",
+                        ),
+                    ],
+                    className="method-note",
                 ),
             ],
         ),
@@ -1282,33 +1775,50 @@ app.layout = html.Div(
         *game_stores,
         html.Header(
             [
-                # Crest from ucd.ie (t4media/crest-ucd.svg). For internal coursework use only.
-                html.Img(
-                    src=app.get_asset_url("ucd-crest.svg"),
-                    alt="University College Dublin",
-                    className="crest",
-                ),
-                html.Img(
-                    src=app.get_asset_url("team-mark.png"),
-                    alt="The Trojan Horse Race",
-                    className="team-mark",
+                html.Div(
+                    [
+                        # Crest from ucd.ie (t4media/crest-ucd.svg). For internal coursework use only.
+                        html.Img(
+                            src=app.get_asset_url("ucd-crest.svg"),
+                            alt="University College Dublin",
+                            className="crest",
+                        ),
+                        html.Div(
+                            html.Img(
+                                src=app.get_asset_url("team-mark.png"),
+                                alt="The Trojan Horse Race",
+                                className="team-mark",
+                            ),
+                            className="horse-track",
+                        ),
+                        html.Div(
+                            [
+                                html.P(
+                                    "UCD Michael Smurfit Graduate Business School, FIN41660 Financial Econometrics",
+                                    className="wordmark",
+                                ),
+                                html.H1(
+                                    [
+                                        "The Forecasting Horserace",
+                                        html.Span("by The Trojan Horse Race", className="team"),
+                                    ]
+                                ),
+                                html.P(
+                                    "Greek 10-year government bond yield, % p.a., monthly. Source: OECD via FRED (IRLTLT01GRM156N)."
+                                ),
+                            ],
+                            className="header-titles",
+                        ),
+                    ],
+                    className="header-brand",
                 ),
                 html.Div(
                     [
-                        html.P(
-                            "UCD Michael Smurfit Graduate Business School, FIN41660 Financial Econometrics",
-                            className="wordmark",
-                        ),
-                        html.H1(
-                            [
-                                "The Forecasting Horserace",
-                                html.Span("by The Trojan Horse Race", className="team"),
-                            ]
-                        ),
-                        html.P(
-                            "Greek 10-year government bond yield, % p.a., monthly. Source: OECD via FRED (IRLTLT01GRM156N)."
-                        ),
-                    ]
+                        html.Span("2001 – 2026", className="header-chip"),
+                        html.Span(f"{N} obs", className="header-chip"),
+                        html.Span("Expanding Window", className="header-chip gold"),
+                    ],
+                    className="header-meta",
                 ),
             ]
         ),
@@ -1320,7 +1830,7 @@ app.layout = html.Div(
                         html.Div(id="error", className="error"),
                         # One overlay for everything the callback redraws; blur instead of blanking.
                         dcc.Loading(
-                            [html.Div(id="kpis", className="kpis"), tabs],
+                            [html.Div(id="result-summary"), html.Div(id="kpis", className="kpis"), tabs],
                             type="dot",
                             delay_show=250,
                             show_initially=False,
@@ -1339,6 +1849,7 @@ app.layout = html.Div(
 
 
 @app.callback(
+    Output("result-summary", "children"),
     Output("kpis", "children"),
     Output("data-fig", "figure"),
     Output("race-fig", "figure"),
@@ -1371,37 +1882,62 @@ def update(n_eval, h, events):
     vol_fc, vol_board = cached_race("vol", n_eval, h)
     split = Y.index[N - n_eval]
     naive = board.loc["Naive"]
+    best_model = board["RMSE"].idxmin()
+    delta = Y.iloc[-1] - Y.iloc[-2]
     kpis = [
         kpi(
             "Latest yield",
             f"{Y.iloc[-1]:.2f}%",
-            f"{Y.iloc[-1] - Y.iloc[-2]:+.2f} pp vs {Y.index[-2]:%b}, {Y.index[-1]:%b %Y}",
+            f"{delta:+.2f} pp vs {Y.index[-2]:%b}, {Y.index[-1]:%b %Y}",
             sparkline(Y.iloc[-36:]),
+            accent="#004377",
         ),
         kpi(
             "Sample",
             f"{N} months",
-            f"{N - n_eval} to estimate, {n_eval} to evaluate ({n_eval / N:.0%})",
+            f"{N - n_eval} est · {n_eval} eval ({n_eval / N:.0%})",
+            accent="#64748b",
         ),
         kpi(
             f"Naive RMSE, h={h}",
             f"{naive['RMSE']:.3f} pp",
             f"MAE {naive['MAE']:.3f} pp",
+            accent=COLORS["Naive"],
+            badge="Best" if best_model == "Naive" else "Bench",
+            badge_cls="win" if best_model == "Naive" else "neutral",
+            best=best_model == "Naive",
         ),
         *[
             kpi(
                 f"{m} RMSE, h={h}",
                 f"{board.loc[m, 'RMSE']:.3f} pp",
                 f"{board.loc[m, 'RMSE ratio']:.3f} × naive",
+                accent=COLORS[m],
+                badge="Best" if best_model == m else f"{(board.loc[m, 'RMSE ratio'] - 1) * 100:+.1f}%",
+                badge_cls="win" if best_model == m or board.loc[m, "RMSE ratio"] < 1 else "lose",
+                best=best_model == m,
             )
             for m in ("ARIMA", "OLS", "OLS-GARCH")
         ],
     ]
-    split_text = (
-        f"Estimation: {Y.index[0]:%b %Y} to {Y.index[N - n_eval - 1]:%b %Y}. "
-        f"Evaluation: {split:%b %Y} to {Y.index[-1]:%b %Y}."
-    )
+    split_text = [
+        html.Div(
+            [
+                html.Span("Estimation", className="split-k"),
+                html.Span(f"{Y.index[0]:%b %Y} – {Y.index[N - n_eval - 1]:%b %Y}", className="split-v"),
+            ],
+            className="split-row",
+        ),
+        html.Div(
+            [
+                html.Span("Evaluation", className="split-k"),
+                html.Span(f"{split:%b %Y} – {Y.index[-1]:%b %Y}", className="split-v"),
+            ],
+            className="split-row",
+        ),
+    ]
     return (
+        result_summary(board, vol_board, h, n_eval),
         kpis,
         data_figure(split, bool(events)),
         race_figure(fc, h),
