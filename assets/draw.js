@@ -1,7 +1,8 @@
 /* Play tab: draw the next 12 months on the game chart, then animate the reveal.
    Pattern from the NYT "You Draw It": pointer position -> data units with Plotly's
    axis converters, snapped to whole months. The drawing lives on the graph div
-   (gd._draw) and is mirrored into the user-path store for the server. */
+   (gd._draw) and is mirrored into the user-path store for the server.
+   The header horse, the counting numbers and the race replay are here too. */
 (function () {
   const N = 12;
   const plotOf = (el) => {
@@ -130,8 +131,83 @@
   });
   let finished = null; // the last game whose pop-up was shown
 
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  // Count the number at the start of `text` from `from` to its value in 0.6s. The sign, the
+  // decimals and the unit stay, and the last frame is always the exact text.
+  function count(el, text, from, delay = 0) {
+    cancelAnimationFrame(el._count);
+    const [, sign, num, unit] = text.match(/^([+-]?)(\d+\.?\d*)(.*)$/) || [];
+    el._value = Number(num);
+    if (!num || still.matches) { el.textContent = text; return; }
+    const to = el._value, places = (num.split(".")[1] || "").length;
+    const start = performance.now() + delay;
+    const step = (now) => {
+      const t = Math.min(1, Math.max(0, (now - start) / 600)), ease = 1 - (1 - t) ** 3;
+      el._value = from + (to - from) * ease;
+      el.textContent = t < 1 ? sign + el._value.toFixed(places) + unit : text;
+      if (t < 1) el._count = requestAnimationFrame(step);
+    };
+    step(start);
+  }
+
+  // One stride at a time, so the horse always lands before it stops.
+  let galloping = false;
+  function gallop(strides) {
+    const horse = document.querySelector("header .team-mark");
+    galloping = strides > 0 || !!document.querySelector("#kpis[data-dash-is-loading]");
+    if (!galloping || still.matches) { galloping = false; return; }
+    horse.animate([
+      { transform: "none" },
+      { transform: "translate(2px, -5px) rotate(-9deg)", offset: 0.3 },
+      { transform: "translate(4px, -3px) rotate(2deg)", offset: 0.6 },
+      { transform: "translate(1px, 0) rotate(6deg)", offset: 0.8 },
+      { transform: "none" },
+    ], { duration: 450, easing: "ease-in-out" }).onfinish = () => gallop(strides - 1);
+  }
+  let shown = null; // the window and horizon on screen
+
+  // Run something once the element is on the screen: on phones most charts are further down.
+  const waiting = new WeakMap();
+  const inView = new IntersectionObserver((entries) => entries.forEach((e) => {
+    if (!e.isIntersecting) return;
+    inView.unobserve(e.target);
+    waiting.get(e.target)();
+  }), { threshold: 0.3 });
+  function whenSeen(el, run) {
+    waiting.set(el, run);
+    inView.unobserve(el);
+    inView.observe(el);
+  }
+  function replay(chart) {
+    // Not the tab fade, or a held chart would stay invisible.
+    const moves = () => chart.getAnimations({ subtree: true }).filter((a) => a.animationName !== "rise");
+    moves().forEach((a) => { a.pause(); a.currentTime = 0; });
+    whenSeen(chart, () => moves().forEach((a) => a.play()));
+  }
+  document.addEventListener("animationstart", (e) => {
+    if (e.animationName === "sweep") replay(e.target.closest(".dash-graph"));
+  });
+
   window.dash_clientside = Object.assign({}, window.dash_clientside, {
     game: {
+      // The controls changed (or the page opened): the horse runs until the results are in.
+      start: function () {
+        if (!galloping) gallop(shown ? 1 : 4);
+      },
+      // New results: count the cards from the numbers on screen and run the race again.
+      results: function (cards, n_eval, h) {
+        document.querySelectorAll("#kpis .kpi-value").forEach((el, i) => {
+          // the text from the server, because the one on screen may still be counting
+          count(el, cards[i].props.children[1].props.children, el._value || 0, shown ? 0 : i * 70);
+        });
+        const now = n_eval + "/" + h;
+        if (now === shown) return;
+        // At first the Data tab is open and its chart was empty until now.
+        const charts = shown ? ".race" : "#data-fig, .race";
+        shown = now;
+        document.querySelectorAll(charts).forEach(replay);
+      },
       // Keyboard fallback: a straight line from today's value to the typed month-12 value.
       straight: function () {
         // Read the box directly: Dash commits a number input's value on blur, after the click.
@@ -156,6 +232,8 @@
         if (k < data.x.length - 1) return hidden;
         const models = gd.data.map((t, j) => (t.meta === "model" ? j : -1)).filter((j) => j >= 0);
         Plotly.restyle(gd, { visible: true }, models);
+        const points = document.querySelector("#score-card .breakdown");
+        whenSeen(points, () => points.querySelectorAll("span:last-child").forEach((el) => count(el, el.textContent, 0)));
         if (data.great) burst(gd);
         return {};
       },
@@ -170,6 +248,8 @@
             "animation-duration": rnd(2.5, 5) + "s", "animation-delay": rnd(0, 2) + "s",
           }));
           pop.showModal();
+          const score = pop.querySelector(".pop-score");
+          count(score, score.textContent, 0);
         }
         return window.dash_clientside.no_update;
       },

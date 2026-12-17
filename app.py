@@ -1181,17 +1181,22 @@ tabs = dcc.Tabs(
             label="Mean race",
             children=[
                 dcc.Graph(
-                    id="race-fig", config={"displaylogo": False}, responsive=True
+                    id="race-fig",
+                    className="race",
+                    config={"displaylogo": False},
+                    responsive=True,
                 ),
                 html.Div(
                     [
                         dcc.Graph(
                             id="ratio-fig",
+                            className="race",
                             config={"displaylogo": False},
                             responsive=True,
                         ),
                         dcc.Graph(
                             id="loss-fig",
+                            className="race",
                             config={"displaylogo": False},
                             responsive=True,
                         ),
@@ -1231,9 +1236,17 @@ tabs = dcc.Tabs(
         dcc.Tab(
             label="Volatility race",
             children=[
-                dcc.Graph(id="vol-fig", config={"displaylogo": False}, responsive=True),
                 dcc.Graph(
-                    id="vol-loss-fig", config={"displaylogo": False}, responsive=True
+                    id="vol-fig",
+                    className="race",
+                    config={"displaylogo": False},
+                    responsive=True,
+                ),
+                dcc.Graph(
+                    id="vol-loss-fig",
+                    className="race",
+                    config={"displaylogo": False},
+                    responsive=True,
                 ),
                 html.H4("Scoreboard"),
                 html.P(id="vol-verdict", className="verdict"),
@@ -1584,6 +1597,19 @@ def render_game(g, _changed, drawn):
     return out + boards
 
 
+# Animations only (draw.js): the horse runs while `update` works, then the cards count.
+app.clientside_callback(
+    ClientsideFunction("game", "start"),
+    Input("n-eval", "value"),
+    Input("h", "value"),
+)
+app.clientside_callback(
+    ClientsideFunction("game", "results"),
+    Input("kpis", "children"),
+    State("n-eval", "value"),
+    State("h", "value"),
+    prevent_initial_call=True,
+)
 app.clientside_callback(
     "function(d) { return !(d && d.path); }",
     Output("submit-btn", "disabled"),
