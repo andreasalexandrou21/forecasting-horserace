@@ -222,9 +222,20 @@
       },
       // One tick per month: extend the actual path, then show the models and the score card.
       reveal: function (n, data) {
-        const gd = document.querySelector("#game-fig .js-plotly-plot");
-        const hidden = { display: "none" };
-        if (!gd || !data) return hidden;
+        const chart = () => document.querySelector("#game-fig .js-plotly-plot");
+        const gd = chart(), hidden = { display: "none" };
+        if (!data) return hidden;
+        if (!gd) {
+          // Another tab is open: stop, and start again when the chart is back.
+          const tick = (props) => window.dash_clientside.set_props("reveal-tick", props);
+          tick({ disabled: true });
+          const wait = setInterval(() => {
+            if (!chart()) return;
+            clearInterval(wait);
+            tick({ n_intervals: 0, disabled: false });
+          }, 200);
+          return hidden;
+        }
         const i = gd.data.findIndex((t) => t.name === "Actual");
         if (i < 0) return hidden;
         const k = Math.min(n || 0, data.x.length - 1);
