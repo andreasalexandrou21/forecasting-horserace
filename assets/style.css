@@ -69,7 +69,6 @@ header {
   gap: 18px;
   box-shadow: 0 8px 24px rgba(0, 24, 46, 0.14);
   overflow: hidden;
-  --run-dist: calc(100vw - 220px);
 }
 .header-brand {
   display: flex;
@@ -91,8 +90,8 @@ header .crest {
   align-items: center;
   padding: 2px 12px 6px 4px;
   flex-shrink: 0;
-  animation: horse-entrance 4.2s ease-in-out 1 both;
-  will-change: transform;
+  animation: horse-entrance 4.2s linear 1 both;
+  will-change: transform, opacity;
 }
 .horse-track::after {
   content: "";
@@ -126,10 +125,13 @@ header:hover .horse-track::after {
   animation-duration: 0.4s;
 }
 @keyframes horse-entrance {
-  0% { transform: translateX(-10px); }
-  66% { transform: translateX(var(--run-dist)); }
-  72% { transform: translateX(var(--run-dist)); }
-  100% { transform: translateX(0); }
+  0%   { transform: translateX(-10px); opacity: 1; }
+  70%  { transform: translateX(calc(100vw + 80px)); opacity: 1; }
+  71%  { transform: translateX(calc(100vw + 80px)); opacity: 0; }
+  72%  { transform: translateX(-150px); opacity: 0; }
+  74%  { transform: translateX(-150px); opacity: 1; }
+  90%  { transform: translateX(-18px); opacity: 1; }
+  100% { transform: translateX(0); opacity: 1; }
 }
 @keyframes title-unveil {
   0% { clip-path: inset(-6px 100% -6px 0); opacity: 0.2; }
@@ -1421,7 +1423,7 @@ details summary { cursor: pointer; color: var(--navy); }
   .js-plotly-plot .gtitle-subtitle { display: none; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .kpi-value { font-size: 19px; }
-  header { padding: 12px 14px; --run-dist: calc(100vw - 120px); }
+  header { padding: 12px 14px; }
   .header-brand { gap: 10px; }
   header .crest { height: 38px; }
   .horse-track { padding: 2px 6px 4px 2px; }
