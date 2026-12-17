@@ -1,7 +1,7 @@
 """Shared data, models and evaluation.
 
 Both app.py and reproduce.py import from here, so the numbers they show match by
-construction (brief, section 6.2). New models go in run_mean_race as extra columns.
+construction. New models go in run_mean_race as extra columns.
 """
 
 from functools import cache
@@ -18,19 +18,19 @@ from statsmodels.tsa.arima.model import ARIMA
 from src.ols import ols_horserace as ols
 
 DATA_PATH = Path(__file__).parent / "data" / "greece_10y_monthly.csv"
-# Regressors for the team OLS. Their scripts read data/fred_raw_v2.csv, the same series plus
-# VIX and manufacturing; M3 only needs inflation, Bund and interbank.
+# OLS regressors. src/ols reads data/fred_raw_v2.csv, the same series plus VIX and
+# manufacturing; the selected model (M3) only needs inflation, Bund and interbank.
 FRED_PATH = Path(__file__).parent / "data" / "fred_raw.csv"
-OLS_MODEL = "M3_Diff_NoUnemp"  # their pick, with the Expanding window
+OLS_MODEL = "M3_Diff_NoUnemp"  # selected in src/ols, expanding window
 OLS_NAMES = {"inflation": "infl", "german_yield": "Bund", "interbank": "interbank"}
-MIN_EVAL = 60  # brief 2.1: at least 60 monthly out-of-sample forecasts
-MIN_EST = 60  # our choice: the game keeps at least 5 years to estimate on
-MAX_EVAL = 78  # ARIMA and GARCH were chosen on the data before the last 78 months (brief 2.3)
-HORIZONS = (1, 3)  # brief 2.3: h=1 mandatory, h=3 extra credit for monthly data
-DEFAULT_EVAL = 78  # last ~25% of 310 months (brief: 20-30% is a reasonable default)
+MIN_EVAL = 60  # months: at least five years of out-of-sample forecasts
+MIN_EST = 60  # the game keeps at least five years to estimate on
+MAX_EVAL = 78  # ARIMA and GARCH were chosen on the data before the last 78 months
+HORIZONS = (1, 3)  # months ahead
+DEFAULT_EVAL = 78  # the last ~25% of 310 months
 # Identified on the initial estimation sample by the Box-Jenkins workflow in
 # arima_identify.py. The level model ARIMA(4,1,0) failed Jarque-Bera (kurtosis 34) and
-# ARCH-LM, so following the lecture remedies the model is fitted on 100 x log(yield) with
+# ARCH-LM, so the model is fitted on 100 x log(yield) with
 # an outlier dummy for March 2020 (COVID). Re-identified on that series: d = 1 from
 # ADF/KPSS, lowest BIC with clean Ljung-Box residuals is ARIMA(0,1,1), no drift.
 BOX_JENKINS_SPEC = {
@@ -135,7 +135,7 @@ def expanding_arima_forecast(y, n_eval, h, spec=None):
             future = np.zeros(h)
         result = fit_arima(train, spec["order"], spec["trend"], exog)
         value = float(result.forecast(steps=h, exog=future).iloc[-1])
-        # Back to % with exp (L10/TA5 work in logs; exp gives the median forecast).
+        # Back to % with exp, which gives the median forecast.
         values.append(np.exp(value / 100) if spec.get("log") else value)
 
     forecast = pd.Series(values, index=y.index[-n_eval:], name="ARIMA")
@@ -143,7 +143,7 @@ def expanding_arima_forecast(y, n_eval, h, spec=None):
 
 
 def load_regressors(y):
-    """Their raw frame (PeriodIndex, their column names) built from fred_raw.csv.
+    """The raw frame src/ols expects (PeriodIndex, its column names), from fred_raw.csv.
 
     The yield is the dashboard's y (July 2015 interpolated), so Actual and Naive match
     ARIMA. vix / manufacturing_growth are NaN: M3 never uses them, build_features needs them.
@@ -161,7 +161,7 @@ def load_regressors(y):
 
 @cache
 def ols_setup():
-    """Their M3 lag selection by BIC on TRAIN_START..TRAIN_END, run once and held fixed."""
+    """M3 lag selection by BIC on TRAIN_START..TRAIN_END, run once and held fixed."""
     raw = load_regressors(load_data()[0])
     data = ols.build_features(raw, ols.BASE_DIFF_ORDERS)
     target, variables = ols.MODELS[OLS_MODEL]
@@ -193,8 +193,7 @@ def ols_direct_frame(h):
 
 def ols_direct_forecast(origin, h, garch=False):
     """Level forecast for origin+h (Periods) from a direct h-step fit on rows up to origin.
-    Expanding window from their TRAIN_START, same rows as theirs (complete on every
-    candidate lag). garch=True: same regression, estimated jointly with GARCH(1,1)-t errors."""
+    Expanding window from TRAIN_START, on the rows complete on every candidate lag. garch=True: same regression, estimated jointly with GARCH(1,1)-t errors."""
     raw, _, config = ols_setup()
     frame = ols_direct_frame(h)
     train = frame.loc[ols.TRAIN_START : origin].dropna(
@@ -220,7 +219,7 @@ def ols_direct_forecast(origin, h, garch=False):
 
 
 def expanding_ols_forecast(y, n_eval, h, garch=False):
-    """Direct h-step OLS on their M3 terms, coefficients re-estimated at every origin."""
+    """Direct h-step OLS on the M3 terms, coefficients re-estimated at every origin."""
     months = y.index[-n_eval:]
     values = [ols_direct_forecast(m - h, h, garch) for m in months.to_period("M")]
     return pd.Series(values, index=months), ols_setup()[2]
@@ -256,7 +255,7 @@ def run_mean_race(y, n_eval, h):
 
 
 def mean_race_tests(fc, h):
-    """Each model against naive, then the two mean models against each other (brief 2.4).
+    """Each model against naive, then the two mean models against each other.
     Negative DM statistic = the first model has the lower loss."""
     pairs = [(m, "Naive") for m in ("ARIMA", "OLS", "OLS-GARCH")] + [("ARIMA", "OLS")]
     rows = {}
@@ -265,17 +264,19 @@ def mean_race_tests(fc, h):
         sq_stat, sq_p = dm_test(e_a**2, e_b**2, h)
         abs_stat, abs_p = dm_test(abs(e_a), abs(e_b), h)
         rows[f"{a} vs {b}"] = {
-            "DM squared": sq_stat,
-            "DM p squared": sq_p,
-            "DM absolute": abs_stat,
-            "DM p absolute": abs_p,
+            "DM (squared)": sq_stat,
+            "p (squared)": sq_p,
+            "DM (absolute)": abs_stat,
+            "p (absolute)": abs_p,
             # Clark-West only applies when b is a special case of a, as the random walk is.
-            "CW p": cw_test(fc["Actual"], fc[b], fc[a], h)[1] if b == "Naive" else np.nan,
+            "Clark-West p": np.nan
+            if b != "Naive"
+            else cw_test(fc["Actual"], fc[b], fc[a], h)[1],
         }
     return pd.DataFrame(rows).T.rename_axis("Comparison")
 
 
-# Volatility race (brief 2.2, 2.4). Units: variance of the monthly change in 100 x log(yield),
+# Volatility race. Units: variance of the monthly change in 100 x log(yield),
 # i.e. (% change)^2, the scale the ARIMA residuals live on.
 GARCH_LABEL = "ARIMA-GARCH(1,1)-t"
 VOL_BENCH = "Rolling 60m"
@@ -283,12 +284,12 @@ ROLL = 60
 
 
 def qlike(f, proxy):
-    """QLIKE loss (L12 s.19): zero when the forecast equals the proxy, robust to proxy noise."""
+    """QLIKE loss: zero when the forecast equals the proxy, robust to proxy noise."""
     return proxy / f - np.log(proxy / f) - 1
 
 
 def long_run_variance(d, h):
-    """Newey-West long-run variance of d with max(h-1, 1) lags (L12 s.27-28)."""
+    """Newey-West long-run variance of d with max(h-1, 1) lags."""
     n, lags = len(d), max(h - 1, 1)
     e = d - d.mean()
     return np.sum(e**2) / n + 2 * sum(
@@ -308,7 +309,7 @@ def dm_test(loss_a, loss_b, h):
 
 
 def cw_test(actual, small, big, h):
-    """Clark-West test for nested models (L12 s.30-32), e.g. the random walk inside ARIMA.
+    """Clark-West (2007) test for nested models, e.g. the random walk inside ARIMA.
     The last term removes the noise from estimating the bigger model's extra parameters.
     One-sided normal p-value: small p = the bigger model forecasts better."""
     f = (actual - small) ** 2 - (actual - big) ** 2 + (small - big) ** 2
@@ -410,7 +411,7 @@ if __name__ == "__main__":
             {"order": (0, 1, 0), "trend": "n", "log": log, "method": "alignment test"},
         )
         assert np.allclose(rw, naive_forecast(y, MIN_EVAL, 1))
-    # At h=1 the direct OLS is their M3 Expanding forecast, month for month.
+    # At h=1 the direct OLS is the src/ols M3 Expanding forecast, month for month.
     raw, data, config = ols_setup()
     mine, _ = expanding_ols_forecast(y, DEFAULT_EVAL, 1)
     theirs, _ = ols.forecast_model(raw, data, config, mine.index.to_period("M"), None)
@@ -428,7 +429,7 @@ if __name__ == "__main__":
     assert cw_test(actual, 0 * actual, noise, 1)[1] > 0.05
     from src.ols import models_tests_garch as ols_garch
 
-    # At h=1 the OLS-GARCH forecast is the one from Sooraj and Abhin's script.
+    # At h=1 the OLS-GARCH forecast is the one from src/ols/models_tests_garch.py.
     m = pd.Period("2025-11", freq="M")
     g_raw = ols_garch.load_data()
     g_data = ols_garch.build_features(g_raw, ols_garch.BASE_DIFF)

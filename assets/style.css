@@ -92,7 +92,9 @@ h3, h4 { color: var(--heading); }
 .hint { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 
 main { min-width: 0; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+/* Six cards: one row, then two rows of three, then three rows of two, so none is left alone. */
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+@media (max-width: 1240px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 /* accent band as an inset shadow so it follows the rounded corners */
 .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: inset 0 3px 0 var(--accent), var(--shadow); padding: 11px 12px 10px; min-width: 0; }
 .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
@@ -138,7 +140,7 @@ main { min-width: 0; }
 }
 
 /* Wide scoreboards scroll inside their card instead of clipping. */
-#board, #vol-board { overflow-x: auto; }
+#board, #tests-board, #vol-board { overflow-x: auto; }
 .board { border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; background: var(--card); }
 .board th, .board td { padding: 6px 14px; border-bottom: 1px solid var(--line); text-align: right; }
 .board th:first-child, .board td:first-child { text-align: left; }
@@ -148,8 +150,6 @@ main { min-width: 0; }
 .board td.win { color: var(--win); }
 .board td.lose { color: var(--lose); }
 
-.placeholder { background: var(--card); border: 1px dashed var(--line); border-radius: 8px; padding: 16px 20px; margin-top: 16px; max-width: 760px; }
-.placeholder p { color: var(--muted); line-height: 1.5; }
 
 /* Play tab. A class display rule would beat the hidden attribute the callbacks toggle. */
 [hidden] { display: none !important; }
