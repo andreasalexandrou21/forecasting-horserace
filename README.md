@@ -153,6 +153,9 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
   residuals, ARCH-LM and Jarque-Bera. The ARIMA residuals have no autocorrelation but keep ARCH
   effects, which the GARCH removes. The OLS standard errors are Newey-West with 4 lags.
 - **Losses:** RMSE and MAE, plus each model's ratio to the naive loss (below 1 beats naive).
+- **R² vs naive (mean race):** 1 - MSE model / MSE naive, above 0 beats naive. The usual R² compares
+  with the sample mean and is high for any slow-moving series. At 78 months, h=1: ARIMA 0.120,
+  OLS-GARCH 0.043, OLS -0.173; h=3: 0.009, -0.024, -0.060.
 
 ## Adding a model
 

@@ -546,7 +546,7 @@ def scoreboard(board, best_col="RMSE"):
         html.Tr(
             [html.Td(m)]
             + [
-                # ratio cells coloured next to the number: below 1 beats naive
+                # coloured next to the number: a ratio below 1 or an R² above 0 beats naive
                 html.Td(
                     v
                     if isinstance(v, str)
@@ -557,6 +557,8 @@ def scoreboard(board, best_col="RMSE"):
                     else f"{v:.3f}",
                     className=("win" if v < 1 else "lose" if v > 1 else "")
                     if "ratio" in c
+                    else ("win" if v > 0 else "lose" if v < 0 else "")
+                    if "R²" in c
                     else "",
                 )
                 for c, v in r.items()
@@ -1115,7 +1117,9 @@ tabs = dcc.Tabs(
                 html.Div(id="tests-board"),
                 html.P(
                     "Ratio: model loss / naive loss, below 1 beats the naive random walk. The "
-                    "best RMSE is marked. All models are re-estimated on an expanding window at "
+                    "best RMSE is marked. R² vs naive: 1 - MSE model / MSE naive, above 0 beats "
+                    "naive. It is measured against naive because the usual R² is high for any "
+                    "slow-moving series. All models are re-estimated on an expanding window at "
                     "every forecast origin.",
                     className="hint",
                 ),

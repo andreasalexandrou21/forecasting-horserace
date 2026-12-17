@@ -260,6 +260,7 @@ def run_mean_race(y, n_eval, h):
     ).T
     board["RMSE ratio"] = board["RMSE"] / board.loc["Naive", "RMSE"]
     board["MAE ratio"] = board["MAE"] / board.loc["Naive", "MAE"]
+    board["R² vs naive"] = 1 - board["RMSE ratio"] ** 2  # 1 - MSE model / MSE naive
     board.attrs["tests"] = mean_race_tests(fc, h)
     board.attrs["arima_spec"] = arima_spec
     board.attrs["ols_spec"] = ols_spec
