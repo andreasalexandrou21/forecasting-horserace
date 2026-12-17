@@ -7,6 +7,7 @@ race to forecast the monthly Greek 10-year government bond yield, against a naiv
   Diebold-Mariano and Clark-West tests.
 - **Volatility race:** ARIMA-GARCH(1,1)-t forecasts the variance against a rolling 60-month
   variance, with Diebold-Mariano tests.
+- **Diagnostics:** unit root tests, coefficients and residual tests for every model.
 - **Beat the Model:** a game in which the player draws the next 12 months of the yield and is
   scored against the models.
 
@@ -67,7 +68,7 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 |---|---|
 | `horserace.py` | Shared module: data loading, models, losses, scoreboard. The app and `reproduce.py` both import it, so their numbers match. |
 | `app.py` | Dash dashboard. Controls: evaluation window length, horizon (h = 1 or 3). |
-| `reproduce.py` | Standalone script that prints the scoreboards and tests for the default settings, then the OLS diagnostics and OLS-GARCH results on their own window (Feb 2015 to Nov 2025, `src/ols/models_tests_garch.py`). |
+| `reproduce.py` | Standalone script that prints the descriptive statistics, the diagnostics, and the scoreboards and tests for the default settings, then the OLS diagnostics and OLS-GARCH results on their own window (Feb 2015 to Nov 2025, `src/ols/models_tests_garch.py`). |
 | `garch_identify.py` | GARCH identification on the estimation window, in steps: stylised facts, ARCH-LM, ARCH/GARCH/t/GJR/EGARCH on AIC, diagnostics. Picks GARCH(1,1)-t. Figures in `docs/garch/`. |
 | `game.py` | Beat the Model engine: model paths at every playable cutoff, points, scoring. `python game.py` self-checks it. |
 | `src/ols/` | OLS model selection, diagnostics and OLS-GARCH. `horserace.py` uses its selected model, M3. |
@@ -146,6 +147,11 @@ high scores, set `LEADERBOARD_RESET=1`, deploy once, then delete the variable.
 - **Game points:** beating a model pays 100 / (its mean 12-month path MAE / naive's),
   rounded to 5, over every playable cutoff, so Naive pays 100 and a harder model pays more.
   Currently Naive 100, ARIMA 100, OLS 95.
+- **Diagnostics:** `diagnostics` and `unit_root_tests` in `horserace.py` check each model on the
+  data it was chosen on: ARIMA and its GARCH up to April 2020, OLS and OLS-GARCH on August 2001 to
+  January 2015. ADF and KPSS, Ljung-Box (Breusch-Godfrey for the OLS), Ljung-Box on the squared
+  residuals, ARCH-LM and Jarque-Bera. The ARIMA residuals have no autocorrelation but keep ARCH
+  effects, which the GARCH removes. The OLS standard errors are Newey-West with 4 lags.
 - **Losses:** RMSE and MAE, plus each model's ratio to the naive loss (below 1 beats naive).
 
 ## Adding a model
