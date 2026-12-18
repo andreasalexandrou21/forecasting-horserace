@@ -5,6 +5,8 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from statsmodels import stats
+from scipy import stats as scipy_stats
 import statsmodels.api as sm
 from arch import arch_model
 from scipy.stats import norm
@@ -714,9 +716,15 @@ def print_relevance(fit, config, gaps):
             "all included lag coefficients for this variable are zero",
             joint_test,
         )
-def diebold_mariano(scores, model_a, model_b):
-
-    # 1. Select the actual values and two forecasts
+def long_run_variance(d, h):
+    """Newey-West long-run variance of d with max(h-1, 1) lags."""
+    n, lags = len(d), max(h - 1, 1)
+    e = d - d.mean()
+    return np.sum(e**2) / n + 2 * sum(
+        (1 - j / (lags + 1)) * np.sum(e[j:] * e[:-j]) / n for j in range(1, lags + 1)
+    )
+def diebold_mariano(scores, model_a, model_b, h=1):
+    # 1. Select common forecast observations
     df = scores[
         ["actual", model_a, model_b]
     ].dropna()
@@ -724,115 +732,48 @@ def diebold_mariano(scores, model_a, model_b):
     e_a = df["actual"] - df[model_a]
     e_b = df["actual"] - df[model_b]
     # 3. Squared-error loss differential
-    d = e_a**2 - e_b**2
-    # 4. Number of forecasts
-    P = len(d)
-    if P < 2:
-        raise ValueError("At least two forecasts are required.")
-    # 5. Mean loss differential
-    d_bar = d.mean()
-    # 6. Variance of the mean loss differential
-    var_d_bar = d.var(ddof=1) / P
-    if not np.isfinite(var_d_bar) or var_d_bar <= 0:
-        raise ValueError(
-            "Loss differential variance must be positive."
-        )
-    # 7. Diebold-Mariano statistic
-    DM = d_bar / np.sqrt(var_d_bar)
-    # 8. Two-sided p-value
-    p_value = 2 * norm.sf(abs(DM))
-
-    # 9. Interpretation
-    if d_bar > 0:
-        better_model = model_b
-    elif d_bar < 0:
-        better_model = model_a
-    else:
-        better_model = "Equal sample loss"
-    result = {
-        "Model_A": model_a,
-        "Model_B": model_b,
-        "N": P,
-        "Mean_Loss_Difference": d_bar,
-        "DM_Statistic": DM,
-        "p_value": p_value,
-        "Lower_Sample_Loss": better_model,
-        "Reject_H0_5pct": p_value < 0.05,
-    }
-    return result
-
-
-def calendar_hac_dm(loss_difference, hac_lags=4):
-    """Two-sided DM test using actual month distances for missing evaluation months."""
-    d = loss_difference.dropna()
+    d = np.asarray(e_a**2) - np.asarray(e_b**2)
     n = len(d)
-    if n < 3 or not isinstance(d.index, pd.PeriodIndex):
-        raise ValueError("DM requires at least three monthly loss differences")
-    mean = float(d.mean())
-    full_months = pd.period_range(d.index.min(), d.index.max(), freq="M")
-    centered = (d - mean).reindex(full_months).fillna(0.0).to_numpy()
-    long_run_var = float(np.dot(centered, centered) / n)
-    for lag in range(1, min(hac_lags, len(centered) - 1) + 1):
-        covariance = float(np.dot(centered[lag:], centered[:-lag]) / n)
-        long_run_var += 2 * (1 - lag / (hac_lags + 1)) * covariance
-    var_mean = long_run_var / (n - 1)
-    if not np.isfinite(var_mean) or var_mean <= 0:
-        raise ValueError("Invalid calendar-aware HAC variance of mean loss")
-    statistic = mean / np.sqrt(var_mean)
-    return float(statistic), float(2 * norm.sf(abs(statistic)))
-
-
-def diebold_mariano_hac(scores, model_a, model_b, hac_lags=4):
-    # 1. Select the actual yields and model forecasts
-    df = scores[
-        ["actual", model_a, model_b]
-    ].dropna()
-    # 2. Forecast errors
-    e_a = df["actual"] - df[model_a]
-    e_b = df["actual"] - df[model_b]
-    # 3. Squared-error loss differential
-    d = e_a**2 - e_b**2
-    # 4. Number of forecasts
-    P = len(d)
-    if P < 3:
-        raise ValueError("Insufficient forecast observations.")
-    # 5. Average loss differential
-    d_bar = float(d.mean())
-    # ------------------------------------------------
-    # A. ORIGINAL DM — NO SERIAL CORRELATION
-    # ------------------------------------------------
-    var_d_bar = float(d.var(ddof=1) / P)
-    if not np.isfinite(var_d_bar) or var_d_bar <= 0:
-        raise ValueError("Invalid loss-differential variance.")
-    dm_original = d_bar / np.sqrt(var_d_bar)
-    p_original = 2 * norm.sf(abs(dm_original))
-    # ------------------------------------------------
-    # B. CALENDAR-AWARE BARTLETT HAC
-    # ------------------------------------------------
-    # Missing months contribute no lagged loss pair; the sample mean uses observed months.
-    dm_hac, p_hac = calendar_hac_dm(d, hac_lags)
-    # ------------------------------------------------
-    # C. WHICH MODEL HAS LOWER SAMPLE LOSS?
-    # ------------------------------------------------
-    if d_bar > 0:
+    # 4. Harvey-Leybourne-Newbold correction
+    hln = np.sqrt(
+        (n + 1 - 2 * h + h * (h - 1) / n) / n
+    )
+    # 5. Diebold-Mariano statistic with HAC and HLN
+    stat = hln * d.mean() / np.sqrt(
+        long_run_variance(d, h) / n
+    )
+    # 6. Two-sided p-value
+    p_value = 2 * scipy_stats.t.sf(abs(stat), n - 1)
+    # 7. Identify the model with lower sample loss
+    if d.mean() > 0:
         better_model = model_b
-    elif d_bar < 0:
+    elif d.mean() < 0:
         better_model = model_a
     else:
         better_model = "Equal sample loss"
+    # 8. Return results in the original format
     return {
         "Model_A": model_a,
         "Model_B": model_b,
-        "N": P,
-        "Mean_Loss_Difference": d_bar,
-        "DM_Original": dm_original,
-        "p_Original": p_original,
-        "DM_HAC": dm_hac,
-        "p_HAC": p_hac,
+        "N": n,
+        "Mean_Loss_Difference": float(d.mean()),
+        "DM_Statistic": float(stat),
+        "p_value": float(p_value),
         "Lower_Sample_Loss": better_model,
-        "Reject_H0_Original": p_original < 0.05,
-        "Reject_H0_HAC": p_hac < 0.05,
+        "Reject_H0_5pct": bool(p_value < 0.05),
     }
+def dm_test(loss_a, loss_b, h):
+    """Diebold-Mariano test with Newey-West variance
+    and Harvey-Leybourne-Newbold correction."""
+    d = np.asarray(loss_a) - np.asarray(loss_b)
+    n = len(d)
+    hln = np.sqrt(
+        (n + 1 - 2 * h + h * (h - 1) / n) / n
+    )
+    stat = hln * d.mean() / np.sqrt(
+        long_run_variance(d, h) / n
+    )
+    return float(stat), float(2 * scipy_stats.t.sf(abs(stat), n - 1))
 # ============================================================
 # MAIN — ONE COMPLETE BLOCK PER MODEL AND WINDOW
 # ============================================================
@@ -914,72 +855,135 @@ def main():
 
         if not comparison.empty:
             print("\n" + "=" * 90)
-            print("FORECAST ACCURACY: M3 OLS VS M3 GARCH VS NAIVE (SAME MONTHS)")
+            print("FORECAST ACCURACY: M3 OLS VS M3 GARCH VS NAIVE")
             print("=" * 90)
-            print("Common months:", len(comparison),
-                  "from", comparison.index.min(), "to", comparison.index.max())
-            core_names = ["Naive", m3_label, "M3_GARCH_Expanding"]
-            print(forecast_accuracy(comparison, core_names)
+            print(
+                "Common months:", len(comparison),
+                "from", comparison.index.min(),
+                "to", comparison.index.max()
+            )
+            core_names = [
+                "Naive",
+                m3_label,
+                "M3_GARCH_Expanding"
+            ]
+            print(forecast_accuracy(comparison, core_names) 
                   .round(5).to_string(index=False))
             print("\nALL AVAILABLE OLS MODELS + GARCH: SAME-MONTH RMSE RANKING")
-            all_names = [c for c in comparison.columns if c != "actual"]
+            all_names = [
+                c for c in comparison.columns
+                if c != "actual"
+            ]
             print(forecast_accuracy(comparison, all_names)
-                  .round(5).to_string(index=False))
-
-            print("\nGARCH FORECAST LOSS COMPARISONS (SQUARED ERROR)")
+                .round(5).to_string(index=False)
+            )
+            # ====================================================
+            # CONDITIONAL MEAN — DM TEST WITH HAC + HLN
+            # ====================================================
+            print("\nGARCH FORECAST LOSS COMPARISONS")
+            print("Diebold-Mariano test with Newey-West HAC and HLN")
+            print("H0: Equal expected squared forecast loss")
+            garch_dm_results = []
             for benchmark in ["Naive", m3_label]:
-                dm = diebold_mariano_hac(
-                    comparison, "M3_GARCH_Expanding", benchmark,
-                    hac_lags=HAC_LAGS
+                dm = diebold_mariano(
+                    comparison,
+                    model_a="M3_GARCH_Expanding",
+                    model_b=benchmark,
+                    h=1
                 )
-                print(f"GARCH vs {benchmark}: N={dm['N']}, "
-                      f"mean difference={dm['Mean_Loss_Difference']:.6f}, "
-                      f"DM_HAC={dm['DM_HAC']:.4f}, "
-                      f"p_HAC={dm['p_HAC']:.4f}, "
-                      f"lower sample loss={dm['Lower_Sample_Loss']}")
-            print("Caution: these loss-differential tests are exploratory, "
-                  "particularly for related/nested forecast specifications.")
-
-            # Both variance forecasts use the same one-step squared error from
-            # the GARCH mean equation as a noisy realised variance proxy.
+                garch_dm_results.append({
+                    "Comparison": f"GARCH vs {benchmark}",
+                    "N": dm["N"],
+                    "Mean_Loss_Difference": dm["Mean_Loss_Difference"],
+                    "DM_HLN": dm["DM_Statistic"],
+                    "p_value": dm["p_value"],
+                    "Lower_Sample_Loss": dm["Lower_Sample_Loss"],
+                    "Reject_H0_5pct": dm["Reject_H0_5pct"],
+                })
+            garch_dm_table = pd.DataFrame(garch_dm_results)
+            print(
+                garch_dm_table.round(4).to_string(index=False)
+            )
+            print(
+                "\nCaution: these loss-differential tests are exploratory, "
+                "particularly for related/nested forecast specifications."
+            )
             variance_comparison = pd.DataFrame({
-                "proxy": (comparison["actual"]
-                          - comparison["M3_GARCH_Expanding"]) ** 2,
-                "GARCH": garch_vol.reindex(comparison.index) ** 2,
-                "Rolling 60m": rolling_var.reindex(comparison.index),
+                "proxy": (
+                    comparison["actual"]
+                    - comparison["M3_GARCH_Expanding"]
+                ) ** 2,
+                "GARCH": garch_vol.reindex(
+                    comparison.index
+                ) ** 2,
+                "Rolling 60m": rolling_var.reindex(
+                    comparison.index
+                ),
             }).dropna()
             if not variance_comparison.empty:
                 proxy = variance_comparison["proxy"]
-                garch_loss = variance_qlike(variance_comparison["GARCH"], proxy)
-                rolling_loss = variance_qlike(
-                    variance_comparison["Rolling 60m"], proxy
+                # Calculate QLIKE losses
+                garch_loss = variance_qlike(
+                    variance_comparison["GARCH"],
+                    proxy
                 )
+                rolling_loss = variance_qlike(
+                    variance_comparison["Rolling 60m"],
+                    proxy
+                )
+                # Calculate variance forecast accuracy
                 variance_scores = pd.DataFrame([
                     {
                         "Model": name,
                         "N": len(variance_comparison),
                         "Mean_QLIKE": float(loss.mean()),
-                        "Variance_RMSE_pp2": float(np.sqrt(
-                            np.mean((proxy - variance_comparison[name]) ** 2)
-                        )),
+                        "Variance_RMSE_pp2": float(
+                            np.sqrt(np.mean((proxy- variance_comparison[name]) ** 2))),
                     }
-                    for name, loss in (("GARCH", garch_loss),
-                                       ("Rolling 60m", rolling_loss))
+                    for name, loss in (
+                        ("GARCH", garch_loss),
+                        ("Rolling 60m", rolling_loss)
+                    )
                 ])
-                dm_stat, dm_p = calendar_hac_dm(
-                    garch_loss - rolling_loss, HAC_LAGS
+                dm_stat, dm_p = dm_test(
+                    loss_a=garch_loss,
+                    loss_b=rolling_loss,
+                    h=1
                 )
-                print("\nVARIANCE FORECASTS: GARCH VS ROLLING 60m (SAME MONTHS)")
-                print("Proxy: squared one-step GARCH mean forecast error; "
-                      "lower QLIKE and variance RMSE are better.")
-                print(variance_scores.round(5).to_string(index=False))
-                print(f"QLIKE DM HAC({HAC_LAGS}): statistic={dm_stat:.4f}, "
-                      f"p={dm_p:.4f}; negative favours GARCH.")
-                print("Squared errors are a noisy variance proxy; "
-                      "interpret the comparison with that limit.")
+                print("\n" + "=" * 90)
+                print("VARIANCE FORECASTS: GARCH VS ROLLING 60m")
+                print("=" * 90)
+                print(
+                    "Proxy: squared one-step GARCH mean forecast error."
+                )
+                print(
+                    "Lower QLIKE and variance RMSE are better."
+                )
+                print(
+                    variance_scores.round(5).to_string(index=False)
+                )
+                print("\nQLIKE DIEBOLD-MARIANO TEST — HAC + HLN")
+                print(f"DM Statistic: {dm_stat:.4f}")
+                print(f"p-value: {dm_p:.4f}")
+                if dm_stat < 0:
+                    print("Lower sample loss: GARCH")
+                elif dm_stat > 0:
+                    print("Lower sample loss: Rolling 60m")
+                else:
+                    print("Equal sample loss")
+                if dm_p < 0.05:
+                    print("Decision: Reject H0 at 5%")
+                else:
+                    print("Decision: Do not reject H0 at 5%")
+                print(
+                    "\nSquared errors are a noisy variance proxy; "
+                    "interpret the comparison with that limitation."
+                )
         else:
-            print("\nNo matched GARCH months available; cannot rank forecasts.")
-
+            print(
+                "\nNo matched GARCH months available; "
+                "cannot rank forecasts."
+            )
         # Save full calendar output, including missing GARCH forecasts, for audit.
         output_dir = ROOT / "results"
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -1011,54 +1015,38 @@ def main():
         if model not in ["actual", "Naive"]
     ]
     for model in forecast_models:
-        # Original Diebold-Mariano test
-        dm_original = diebold_mariano(
-            scores,
-            model_a=model,
-            model_b="Naive"
-        )
-        # HAC-robust Diebold-Mariano test
-        dm_hac = diebold_mariano_hac(
+        dm_hln = diebold_mariano(
             scores,
             model_a=model,
             model_b="Naive",
-            hac_lags=4
+            h=1
         )
-        # Combine the results
         dm_results.append({
             "Model": model,
-            "N": dm_original["N"],
-            "Mean_Loss_Difference": dm_original["Mean_Loss_Difference"],
-            "DM_Original": dm_original["DM_Statistic"],
-            "p_Original": dm_original["p_value"],
-            "Reject_H0_Original": dm_original["Reject_H0_5pct"],
-            "DM_HAC": dm_hac["DM_HAC"],
-            "p_HAC": dm_hac["p_HAC"],
-            "Reject_H0_HAC": dm_hac["Reject_H0_HAC"],
-            "Lower_Sample_Loss": dm_original["Lower_Sample_Loss"],
+            "N": dm_hln["N"],
+            "Mean_Loss_Difference": dm_hln["Mean_Loss_Difference"],
+            "DM_HLN": dm_hln["DM_Statistic"],
+            "p_value": dm_hln["p_value"],
+            "Lower_Sample_Loss": dm_hln["Lower_Sample_Loss"],
+            "Reject_H0_5pct": dm_hln["Reject_H0_5pct"],
         })
-    # Convert results to a DataFrame
     dm_table = pd.DataFrame(dm_results)
     print("\n" + "=" * 90)
-    print("DIEBOLD-MARIANO TESTS — ORIGINAL VS CALENDAR-AWARE HAC(4)")
+    print("DIEBOLD-MARIANO TESTS — HAC WITH HLN CORRECTION")
     print("H0: Equal expected squared forecast loss")
     print("=" * 90)
-    print(
-        dm_table.round(4).to_string(index=False)
-    )
+    print(dm_table.round(4).to_string(index=False))
     # ============================================================
     # COMPARE SIGNIFICANCE DECISIONS
     # ============================================================
-    print("\nSIGNIFICANCE COMPARISON\n")
+    print("\nSIGNIFICANCE SUMMARY — DM-HLN\n")
     comparison_table = dm_table[
         [
             "Model",
-            "DM_Original",
-            "p_Original",
-            "DM_HAC",
-            "p_HAC",
-            "Reject_H0_Original",
-            "Reject_H0_HAC",
+            "DM_HLN",
+            "p_value",
+            "Lower_Sample_Loss",
+            "Reject_H0_5pct",
         ]
     ]
     print(
